@@ -6,6 +6,11 @@ import org.junit.jupiter.api.Test;
 
 import org.tiatesting.core.model.LibraryPublish;
 import org.tiatesting.core.model.PendingLibraryForcedSelection;
+import org.tiatesting.core.model.RunOrigin;
+import org.tiatesting.core.model.SelectionMode;
+import org.tiatesting.core.model.TestRunHistoryEntry;
+import org.tiatesting.core.model.TestRunSelectionDetails;
+import org.tiatesting.core.model.TestRunTrigger;
 import org.tiatesting.core.model.TrackedLibrary;
 
 import java.io.IOException;
@@ -17,18 +22,21 @@ import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.sql.Statement;
 import java.util.Collections;
+import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.junit.jupiter.api.Assumptions.assumeTrue;
 
 /**
  * TEMPORARY: covers the one-off migrations that add the {@code observed} and {@code unrunnable}
  * columns to an existing {@code tia_distributed_run_group_suite} table, and the {@code
  * num_test_support_dependants} column to the history and selection-staging tables, against a real
- * Postgres -
- * Postgres folds identifiers to lower case, unlike H2, so the column-existence check is exercised on
- * both. Remove each test together with its migration in {@link SchemaManager}.
+ * Postgres - and the one that widens {@code trigger_name} on the two trigger tables. Postgres folds
+ * identifiers to lower case, unlike H2, so the column metadata checks are exercised on both. Remove
+ * each test together with its migration in {@link SchemaManager}.
  *
  * <p>Skipped (not failed) when no Postgres is reachable on {@code localhost:5432}, exactly like
  * {@link PostgresClaimTest}.
@@ -200,5 +208,55 @@ class PostgresSchemaMigrationTest {
         // then both columns are back and hold the lines
         assertEquals("main", postgresStore.readTrackedLibraries().get("com.example:lib").getFollowedLine());
         assertEquals("main", postgresStore.readLibraryPublishes("com.example:lib").get(0).getSourceLine());
+    }
+
+    @Test
+    void existingPostgresSchemaWithBoundedTriggerNamesGetsThemWidened() throws Exception {
+        // given a schema created by one store, then narrowed back to the old 1024-character
+        // trigger_name on both trigger tables
+        DataStore creator = DataStoreFactory.fromConfig(null, POSTGRES_URL, POSTGRES_USER, POSTGRES_PASSWORD,
+                null, BRANCH, null);
+        creator.getTiaData();
+        creator.close();
+        executeInBranchSchema(
+                "ALTER TABLE " + TiaSchema.TABLE_TIA_TEST_RUN_HISTORY_TRIGGER + " ALTER COLUMN "
+                        + TiaSchema.COL_TRIGGER_NAME + " TYPE VARCHAR(1024)",
+                "ALTER TABLE " + TiaSchema.TABLE_TIA_DISTRIBUTED_RUN_TRIGGER + " ALTER COLUMN "
+                        + TiaSchema.COL_TRIGGER_NAME + " TYPE VARCHAR(1024)");
+        String longName = LongTriggerNames.highArityConstructorDescriptor();
+        List<TestRunTrigger> triggers = Collections.singletonList(
+                new TestRunTrigger(TestRunTrigger.Type.SOURCE_METHOD, longName, 101, 89));
+        TestRunSelectionDetails details = new TestRunSelectionDetails(triggers, 0, 0, 0, 0, 0, 0,
+                SelectionMode.SELECTIVE);
+        TestRunHistoryEntry entry = TestRunHistoryEntry.create(BRANCH, "c1", String.valueOf(1000L), false, 1000L,
+                1, 0, 0, 5000L, 5000L, true, 0L, 0, RunOrigin.of(RunOrigin.SOURCE_LOCAL, "host"), details);
+
+        // when a later store makes first contact and writes a trigger with a name over 1024
+        // characters to both tables
+        postgresStore = DataStoreFactory.fromConfig(null, POSTGRES_URL, POSTGRES_USER, POSTGRES_PASSWORD,
+                null, BRANCH, null);
+        postgresStore.getTiaData();
+        postgresStore.persistDistributedRunSelectionDetails("run-1", details);
+        postgresStore.persistTestRunHistoryEntry(entry);
+        postgresStore.persistTestRunTriggers(entry.getId(), triggers);
+
+        // then both tables hold the name in full and the columns keep their NOT NULL
+        assertTrue(longName.length() > 1024);
+        assertEquals(longName, postgresStore.readDistributedRunSelectionDetails("run-1").getTriggers().get(0).getName());
+        assertEquals(longName, postgresStore.readTestRunTriggers(entry.getId()).get(0).getName());
+        try (Connection connection = DriverManager.getConnection(POSTGRES_URL, POSTGRES_USER, POSTGRES_PASSWORD);
+             Statement statement = connection.createStatement();
+             ResultSet resultSet = statement.executeQuery("SELECT character_maximum_length, is_nullable"
+                     + " FROM information_schema.columns WHERE table_schema = '"
+                     + BranchSchema.schemaName(BRANCH, null) + "' AND column_name = '"
+                     + TiaSchema.COL_TRIGGER_NAME + "'")) {
+            int columnsSeen = 0;
+            while (resultSet.next()) {
+                columnsSeen++;
+                assertNull(resultSet.getObject(1));
+                assertEquals("NO", resultSet.getString(2));
+            }
+            assertEquals(2, columnsSeen);
+        }
     }
 }

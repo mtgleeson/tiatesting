@@ -19,6 +19,10 @@ import static org.tiatesting.core.persistence.TiaSchema.*;
  * earlier Tia whose schema no longer matches is dropped and re-created rather than upgraded.
  */
 class SchemaManager {
+    // TEMPORARY: the width trigger_name was created with before it became unbounded. Remove with
+    // widenTriggerNameColumns().
+    private static final int LEGACY_TRIGGER_NAME_LENGTH = 1024;
+
     private final Logger log = LoggerFactory.getLogger(SchemaManager.class);
     private final SqlDialect dialect;
     private final Supplier<Connection> connections;
@@ -55,8 +59,9 @@ class SchemaManager {
      * check - see {@link #addTestRunTables()} - the TEMPORARY group counter column drop - see
      * {@link #dropGroupCounterColumns()} - the TEMPORARY updates-mapping column add - see {@link
      * #addUpdatesMappingColumn()} - the TEMPORARY coverage-failure column add - see {@link
-     * #addCoverageFailureColumn()} - and the TEMPORARY library line columns add - see {@link
-     * #addLibraryLineColumns()}.
+     * #addCoverageFailureColumn()} - the TEMPORARY library line columns add - see {@link
+     * #addLibraryLineColumns()} - and the TEMPORARY trigger name widening - see {@link
+     * #widenTriggerNameColumns()}.
      *
      * @param connection the connection to check on
      * @return {@code true} if the Tia DB already existed before this call (or an earlier call
@@ -92,6 +97,9 @@ class SchemaManager {
         }
         if (dbExisted && lacksColumn(connection, TABLE_TIA_LIBRARY_PUBLISH, COL_SOURCE_LINE)) {
             addLibraryLineColumns();
+        }
+        if (dbExisted && hasBoundedTriggerNameColumn(connection)) {
+            widenTriggerNameColumns();
         }
 
         schemaEnsured = true;
@@ -218,6 +226,86 @@ class SchemaManager {
             }
         }
         return false;
+    }
+
+    /**
+     * TEMPORARY: read a column's declared size from the JDBC metadata of the connection's schema.
+     * Names are compared the same way as {@link #lacksColumn}. Remove with {@link
+     * #widenTriggerNameColumns()}.
+     *
+     * @param connection the caller's connection, with the per-branch schema selected
+     * @param table the table name
+     * @param column the column name
+     * @return the column's {@code COLUMN_SIZE}, or -1 when the table or the column is absent
+     * @throws SQLException if the metadata read fails
+     */
+    private static int columnSize(Connection connection, String table, String column) throws SQLException {
+        String schema = connection.getSchema();
+        for (String tableName : new String[]{table.toUpperCase(), table.toLowerCase()}) {
+            try (ResultSet columns = connection.getMetaData().getColumns(null, schema, tableName, null)) {
+                while (columns.next()) {
+                    if (!table.equalsIgnoreCase(columns.getString("TABLE_NAME"))
+                            || (schema != null && !schema.equals(columns.getString("TABLE_SCHEM")))) {
+                        continue;
+                    }
+                    if (column.equalsIgnoreCase(columns.getString("COLUMN_NAME"))) {
+                        return columns.getInt("COLUMN_SIZE");
+                    }
+                }
+            }
+        }
+        return -1;
+    }
+
+    /**
+     * TEMPORARY one-off migration check: report whether either trigger table still declares
+     * {@code trigger_name} as {@code VARCHAR(1024)}, the width it was created with before it became
+     * unbounded. Remove this method, {@link #columnSize}, {@link #widenTriggerNameColumns()} and
+     * their call in {@link #ensureSchema} once the shared database has been migrated - Tia otherwise
+     * has no migrations (see the class javadoc).
+     *
+     * <p>Reads JDBC metadata on the caller's connection, like {@link
+     * #hasGroupSuiteFlagColumns(Connection)}, so an already-migrated schema costs two metadata reads
+     * and opens no connection. An unbounded column reports a far larger size on both H2 and
+     * Postgres, so only the old width matches.
+     *
+     * @param connection the caller's connection, with the per-branch schema selected
+     * @return true when either table's {@code trigger_name} is still limited to 1024 characters
+     * @throws SQLException if a metadata read fails
+     */
+    private static boolean hasBoundedTriggerNameColumn(Connection connection) throws SQLException {
+        return columnSize(connection, TABLE_TIA_TEST_RUN_HISTORY_TRIGGER, COL_TRIGGER_NAME) == LEGACY_TRIGGER_NAME_LENGTH
+                || columnSize(connection, TABLE_TIA_DISTRIBUTED_RUN_TRIGGER, COL_TRIGGER_NAME) == LEGACY_TRIGGER_NAME_LENGTH;
+    }
+
+    /**
+     * TEMPORARY one-off migration: widen {@code trigger_name} to an unbounded {@code VARCHAR} on the
+     * {@code tia_test_run_history_trigger} and {@code tia_distributed_run_trigger} tables of a
+     * database created while it was {@code VARCHAR(1024)}. A {@code SOURCE_METHOD} trigger's name
+     * is a full method descriptor, which a high-arity constructor can take past 1024 characters,
+     * failing the plan step's trigger write. See {@link #hasBoundedTriggerNameColumn(Connection)}
+     * for when to remove it.
+     *
+     * <p>{@code SET DATA TYPE} is accepted by both H2 and Postgres, keeps the column's {@code NOT
+     * NULL}, and on Postgres widening a varchar doesn't rewrite the table. Re-running it on an
+     * already-widened column changes nothing, so two JVMs migrating the same schema at once is
+     * harmless. Runs on a fresh connection, like {@link #createTiaDB()}, so the DDL (which H2
+     * commits implicitly) never touches a caller's transaction.
+     *
+     * @throws TiaPersistenceException if a statement fails
+     */
+    private void widenTriggerNameColumns() {
+        log.info("Widening the {} column of {} and {} at {}", COL_TRIGGER_NAME,
+                TABLE_TIA_TEST_RUN_HISTORY_TRIGGER, TABLE_TIA_DISTRIBUTED_RUN_TRIGGER, jdbcUrl);
+        try (Connection connection = connections.get();
+             Statement statement = connection.createStatement()) {
+            for (String table : new String[]{TABLE_TIA_TEST_RUN_HISTORY_TRIGGER, TABLE_TIA_DISTRIBUTED_RUN_TRIGGER}) {
+                statement.execute("ALTER TABLE " + table + " ALTER COLUMN " + COL_TRIGGER_NAME
+                        + " SET DATA TYPE VARCHAR");
+            }
+        } catch (SQLException e) {
+            throw new TiaPersistenceException(e);
+        }
     }
 
     /**
@@ -660,7 +748,9 @@ class SchemaManager {
         return "CREATE TABLE IF NOT EXISTS " + TABLE_TIA_TEST_RUN_HISTORY_TRIGGER + " ("
                 + COL_HISTORY_ID + " VARCHAR(64) NOT NULL, "
                 + COL_TRIGGER_TYPE + " VARCHAR(16) NOT NULL, "
-                + COL_TRIGGER_NAME + " VARCHAR(1024) NOT NULL, "
+                // Unbounded, like tia_source_method.method_name: a SOURCE_METHOD trigger's name is
+                // the method's full descriptor, which can exceed any fixed width.
+                + COL_TRIGGER_NAME + " VARCHAR NOT NULL, "
                 + COL_TEST_COUNT + " INT NOT NULL, "
                 + "FOREIGN KEY (" + COL_HISTORY_ID + ") REFERENCES " + TABLE_TIA_TEST_RUN_HISTORY
                 + "(" + COL_ID + ") ON DELETE CASCADE)";
@@ -940,7 +1030,8 @@ class SchemaManager {
         return "CREATE TABLE IF NOT EXISTS " + TABLE_TIA_DISTRIBUTED_RUN_TRIGGER + " ("
                 + COL_RUN_ID + " VARCHAR(255) NOT NULL, "
                 + COL_TRIGGER_TYPE + " VARCHAR(16) NOT NULL, "
-                + COL_TRIGGER_NAME + " VARCHAR(1024) NOT NULL, "
+                // Unbounded for the same reason as tia_test_run_history_trigger.trigger_name.
+                + COL_TRIGGER_NAME + " VARCHAR NOT NULL, "
                 + COL_TRIGGER_METHOD_ID + " INT, "
                 + COL_TEST_COUNT + " INT NOT NULL)";
     }
