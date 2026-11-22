@@ -36,6 +36,7 @@ import java.util.Map;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.junit.jupiter.api.Assumptions.assumeTrue;
 
@@ -331,6 +332,35 @@ class PostgresDistributedPlanTest {
         List<TestRunTrigger> recorded = postgresStore.readTestRunTriggers(history.get(0).getId());
         assertEquals(1, recorded.size());
         assertEquals(longName, recorded.get(0).getName());
+    }
+
+    /**
+     * Verify on Postgres that a staging write whose trigger batch fails part way leaves the
+     * previously staged breakdown exactly as it was. pgjdbc in autocommit would have committed the
+     * deletes, the counters row and the batch entries before the rejected one; the transaction
+     * rolls all of them back.
+     */
+    @Test
+    void shouldKeepThePreviousBreakdownWhenAStagingWriteFailsOnPostgres() {
+        // given a staged breakdown, and a new one whose second trigger the database rejects
+        TestRunSelectionDetails staged = new TestRunSelectionDetails(Collections.singletonList(
+                new TestRunTrigger(TestRunTrigger.Type.SOURCE_METHOD, "com.example.A.foo()V", 777, 5)),
+                1, 0, 0, 0, 0, 0, SelectionMode.SELECTIVE);
+        postgresStore.persistDistributedRunSelectionDetails("pg-run-1", staged);
+        TestRunSelectionDetails rejected = new TestRunSelectionDetails(Arrays.asList(
+                new TestRunTrigger(TestRunTrigger.Type.SOURCE_METHOD, "com.example.B.bar()V", 888, 3),
+                new TestRunTrigger(TestRunTrigger.Type.SOURCE_METHOD, null, 889, 2)),
+                7, 7, 0, 7, 7, 7, SelectionMode.SELECTIVE);
+
+        // when
+        assertThrows(TiaPersistenceException.class,
+                () -> postgresStore.persistDistributedRunSelectionDetails("pg-run-1", rejected));
+        TestRunSelectionDetails read = postgresStore.readDistributedRunSelectionDetails("pg-run-1");
+
+        // then
+        assertEquals(1, read.getNumModifiedTestFiles());
+        assertEquals(1, read.getTriggers().size());
+        assertEquals("com.example.A.foo()V", read.getTriggers().get(0).getName());
     }
 
     /**

@@ -957,6 +957,32 @@ class JdbcDataStoreDistributedPlanTest {
         assertEquals(longName, recorded.get(0).getName());
     }
 
+    /**
+     * Verify that a staging write whose trigger batch fails part way leaves the previously staged
+     * breakdown exactly as it was: the deletes, the counters row and the batch entries before the
+     * rejected one are all rolled back with it.
+     */
+    @Test
+    void shouldKeepThePreviousBreakdownWhenAStagingWriteFails() {
+        // given a staged breakdown, and a new one whose second trigger the database rejects
+        dataStore.persistDistributedRunSelectionDetails("run-1", sampleSelectionDetails());
+        TestRunSelectionDetails rejected = new TestRunSelectionDetails(Arrays.asList(
+                new TestRunTrigger(TestRunTrigger.Type.SOURCE_METHOD, "com.example.B.bar()V", 888, 3),
+                new TestRunTrigger(TestRunTrigger.Type.SOURCE_METHOD, null, 889, 2)),
+                7, 7, 0, 7, 7, 7, SelectionMode.SELECTIVE);
+
+        // when
+        assertThrows(TiaPersistenceException.class,
+                () -> dataStore.persistDistributedRunSelectionDetails("run-1", rejected));
+        TestRunSelectionDetails read = dataStore.readDistributedRunSelectionDetails("run-1");
+
+        // then
+        assertEquals(1, read.getNumModifiedTestFiles());
+        assertEquals(2, read.getTriggers().size());
+        assertEquals("always-run-smoke", read.getTriggers().get(0).getName());
+        assertEquals("com.example.A.foo()V", read.getTriggers().get(1).getName());
+    }
+
     @Test
     void shouldClearAStagedBreakdownWhenANewPlanIsWritten() {
         // given
