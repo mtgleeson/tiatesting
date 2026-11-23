@@ -54,6 +54,32 @@ class TestRunHistoryRepositoryTest {
     }
 
     @Test
+    void persistsATriggerNameLongerThan1024CharactersInFull(@TempDir Path dir) {
+        try (H2RepositoryFixture db = new H2RepositoryFixture(dir).withSchema()) {
+            // given a history repository and a single-host run triggered by a high-arity
+            // constructor whose descriptor is over 1024 characters
+            TestRunHistoryRepository repository =
+                    new TestRunHistoryRepository(db.dialect, db.connections, db.schemaManager);
+            String longName = LongTriggerNames.highArityConstructorDescriptor();
+            List<TestRunTrigger> triggers = Collections.singletonList(
+                    new TestRunTrigger(TestRunTrigger.Type.SOURCE_METHOD, longName, 3, 89));
+            TestRunSelectionDetails details = new TestRunSelectionDetails(triggers, 0, 0, 0, 0, 0, 0, SelectionMode.SELECTIVE);
+            TestRunHistoryEntry entry = TestRunHistoryEntry.create("main", "c1", String.valueOf(1000L), false, 1000L,
+                    10, 20, 0, 5000L, 5000L, true, 0L, 0, RunOrigin.of(RunOrigin.SOURCE_LOCAL, "host"), details);
+
+            // when the row and its trigger are persisted and read back
+            repository.persistTestRunHistoryEntry(entry);
+            repository.persistTestRunTriggers(entry.getId(), triggers);
+            Map<String, List<TestRunTrigger>> byId =
+                    repository.readTestRunTriggersByHistoryId(Collections.singleton(entry.getId()));
+
+            // then the trigger name reads back without truncation
+            assertTrue(longName.length() > 1024);
+            assertEquals(longName, byId.get(entry.getId()).get(0).getName());
+        }
+    }
+
+    @Test
     void readsNoTriggersForAnEmptyIdSet(@TempDir Path dir) {
         try (H2RepositoryFixture db = new H2RepositoryFixture(dir).withSchema()) {
             // given a history repository with no rows

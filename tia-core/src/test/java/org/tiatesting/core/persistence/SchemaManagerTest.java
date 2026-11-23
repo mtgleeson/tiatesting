@@ -10,6 +10,7 @@ import java.lang.reflect.Field;
 import java.lang.reflect.Modifier;
 import java.nio.file.Path;
 import java.sql.Connection;
+import java.sql.DatabaseMetaData;
 import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.sql.Statement;
@@ -417,6 +418,198 @@ class SchemaManagerTest {
                          + " FROM " + TiaSchema.TABLE_TIA_TEST_RUN)) {
                 assertTrue(resultSet.next());
                 assertNull(resultSet.getString(1));
+            }
+        } finally {
+            provider.close();
+        }
+    }
+
+    @Test
+    void existingDbWithBoundedTriggerNamesGetsThemWidenedOnce(@TempDir Path dir) throws Exception {
+        // given an existing DB whose trigger tables still limit trigger_name to 1024 characters,
+        // and a history row for a trigger to belong to
+        H2ConnectionProvider provider = new H2ConnectionProvider(H2ConnectionSettings.embedded(dir.toString()));
+        String longName = LongTriggerNames.highArityConstructorDescriptor();
+        try (Connection connection = provider.get()) {
+            new SchemaManager(new H2Dialect(), opening(provider, new AtomicInteger()), provider.jdbcUrl())
+                    .ensureSchema(connection);
+            try (Statement statement = connection.createStatement()) {
+                for (String table : new String[]{TiaSchema.TABLE_TIA_TEST_RUN_HISTORY_TRIGGER,
+                        TiaSchema.TABLE_TIA_DISTRIBUTED_RUN_TRIGGER}) {
+                    statement.execute("ALTER TABLE " + table + " ALTER COLUMN " + TiaSchema.COL_TRIGGER_NAME
+                            + " SET DATA TYPE VARCHAR(1024)");
+                }
+                statement.execute("INSERT INTO " + TiaSchema.TABLE_TIA_TEST_RUN_HISTORY + " ("
+                        + TiaSchema.COL_ID + ", " + TiaSchema.COL_RUN_TIMESTAMP + ") VALUES ('h1', 1)");
+            }
+
+            // when two fresh managers (two later JVMs) ensure the schema in turn
+            AtomicInteger openedByFirst = new AtomicInteger();
+            boolean existed = new SchemaManager(new H2Dialect(), opening(provider, openedByFirst), provider.jdbcUrl())
+                    .ensureSchema(connection);
+            AtomicInteger openedBySecond = new AtomicInteger();
+            new SchemaManager(new H2Dialect(), opening(provider, openedBySecond), provider.jdbcUrl())
+                    .ensureSchema(connection);
+
+            // then the first widens both columns on a connection of its own, the second finds them
+            // already widened, both tables take a name over 1024 characters, and both columns keep
+            // their NOT NULL
+            assertTrue(existed);
+            assertTrue(longName.length() > 1024);
+            assertEquals(1, openedByFirst.get());
+            assertEquals(0, openedBySecond.get());
+            try (Statement statement = connection.createStatement()) {
+                statement.execute("INSERT INTO " + TiaSchema.TABLE_TIA_TEST_RUN_HISTORY_TRIGGER + " ("
+                        + TiaSchema.COL_HISTORY_ID + ", " + TiaSchema.COL_TRIGGER_TYPE + ", "
+                        + TiaSchema.COL_TRIGGER_NAME + ", " + TiaSchema.COL_TEST_COUNT
+                        + ") VALUES ('h1', 'SOURCE_METHOD', '" + longName + "', 1)");
+                statement.execute("INSERT INTO " + TiaSchema.TABLE_TIA_DISTRIBUTED_RUN_TRIGGER + " ("
+                        + TiaSchema.COL_RUN_ID + ", " + TiaSchema.COL_TRIGGER_TYPE + ", "
+                        + TiaSchema.COL_TRIGGER_NAME + ", " + TiaSchema.COL_TEST_COUNT
+                        + ") VALUES ('run-1', 'SOURCE_METHOD', '" + longName + "', 1)");
+                for (String table : new String[]{TiaSchema.TABLE_TIA_TEST_RUN_HISTORY_TRIGGER,
+                        TiaSchema.TABLE_TIA_DISTRIBUTED_RUN_TRIGGER}) {
+                    try (ResultSet resultSet = statement.executeQuery("SELECT " + TiaSchema.COL_TRIGGER_NAME
+                            + " FROM " + table)) {
+                        assertTrue(resultSet.next());
+                        assertEquals(longName, resultSet.getString(1));
+                    }
+                    try (ResultSet columns = connection.getMetaData().getColumns(null, connection.getSchema(),
+                            table.toUpperCase(), TiaSchema.COL_TRIGGER_NAME.toUpperCase())) {
+                        assertTrue(columns.next());
+                        assertEquals(DatabaseMetaData.columnNoNulls, columns.getInt("NULLABLE"));
+                    }
+                }
+            }
+        } finally {
+            provider.close();
+        }
+    }
+
+    @Test
+    void existingDbWithNarrowFailedSuiteAndSourceDirsColumnsGetsThemWidenedOnce(@TempDir Path dir) throws Exception {
+        // given an existing DB whose failed-suite name is still VARCHAR(255) and whose library
+        // source dirs are still VARCHAR(2000), holding one failed suite
+        H2ConnectionProvider provider = new H2ConnectionProvider(H2ConnectionSettings.embedded(dir.toString()));
+        String longSuite = "com.example." + repeat('s', 400);
+        String longSourceDirs = repeat('d', 3000);
+        try (Connection connection = provider.get()) {
+            new SchemaManager(new H2Dialect(), opening(provider, new AtomicInteger()), provider.jdbcUrl())
+                    .ensureSchema(connection);
+            try (Statement statement = connection.createStatement()) {
+                statement.execute("ALTER TABLE " + TiaSchema.TABLE_TIA_TEST_SUITES_FAILED + " ALTER COLUMN "
+                        + TiaSchema.COL_TEST_SUITE_NAME + " SET DATA TYPE VARCHAR(255)");
+                statement.execute("ALTER TABLE " + TiaSchema.TABLE_TIA_LIBRARY + " ALTER COLUMN "
+                        + TiaSchema.COL_SOURCE_DIRS_CSV + " SET DATA TYPE VARCHAR(2000)");
+                statement.execute("INSERT INTO " + TiaSchema.TABLE_TIA_TEST_SUITES_FAILED + " ("
+                        + TiaSchema.COL_TEST_SUITE_NAME + ") VALUES ('com.example.OldTest')");
+            }
+
+            // when two fresh managers (two later JVMs) ensure the schema in turn
+            AtomicInteger openedByFirst = new AtomicInteger();
+            new SchemaManager(new H2Dialect(), opening(provider, openedByFirst), provider.jdbcUrl())
+                    .ensureSchema(connection);
+            AtomicInteger openedBySecond = new AtomicInteger();
+            new SchemaManager(new H2Dialect(), opening(provider, openedBySecond), provider.jdbcUrl())
+                    .ensureSchema(connection);
+
+            // then the first widens both columns on a connection of its own, the second opens
+            // nothing, the existing row survives, the failed-suite name keeps its primary key, and
+            // both columns take values past their old widths
+            assertEquals(1, openedByFirst.get());
+            assertEquals(0, openedBySecond.get());
+            try (Statement statement = connection.createStatement()) {
+                statement.execute("INSERT INTO " + TiaSchema.TABLE_TIA_TEST_SUITES_FAILED + " ("
+                        + TiaSchema.COL_TEST_SUITE_NAME + ") VALUES ('" + longSuite + "')");
+                statement.execute("INSERT INTO " + TiaSchema.TABLE_TIA_LIBRARY + " ("
+                        + TiaSchema.COL_GROUP_ARTIFACT + ", " + TiaSchema.COL_SOURCE_DIRS_CSV
+                        + ") VALUES ('com.example:lib', '" + longSourceDirs + "')");
+                try (ResultSet resultSet = statement.executeQuery("SELECT COUNT(*) FROM "
+                        + TiaSchema.TABLE_TIA_TEST_SUITES_FAILED)) {
+                    assertTrue(resultSet.next());
+                    assertEquals(2, resultSet.getInt(1));
+                }
+                try (ResultSet resultSet = statement.executeQuery("SELECT " + TiaSchema.COL_SOURCE_DIRS_CSV
+                        + " FROM " + TiaSchema.TABLE_TIA_LIBRARY)) {
+                    assertTrue(resultSet.next());
+                    assertEquals(longSourceDirs, resultSet.getString(1));
+                }
+            }
+            try (ResultSet keys = connection.getMetaData().getPrimaryKeys(null, connection.getSchema(),
+                    TiaSchema.TABLE_TIA_TEST_SUITES_FAILED.toUpperCase())) {
+                assertTrue(keys.next());
+                assertEquals(TiaSchema.COL_TEST_SUITE_NAME, keys.getString("COLUMN_NAME").toLowerCase());
+            }
+        } finally {
+            provider.close();
+        }
+    }
+
+    @Test
+    void freshDbStoresSourceDirsLongerThan2000Characters(@TempDir Path dir) throws Exception {
+        // given a freshly bootstrapped database
+        H2ConnectionProvider provider = new H2ConnectionProvider(H2ConnectionSettings.embedded(dir.toString()));
+        String longSourceDirs = repeat('d', 3000);
+        try (Connection connection = provider.get()) {
+            new SchemaManager(new H2Dialect(), opening(provider, new AtomicInteger()), provider.jdbcUrl())
+                    .ensureSchema(connection);
+            try (Statement statement = connection.createStatement()) {
+                // when a library listing more than 2000 characters of source dirs is written
+                statement.execute("INSERT INTO " + TiaSchema.TABLE_TIA_LIBRARY + " ("
+                        + TiaSchema.COL_GROUP_ARTIFACT + ", " + TiaSchema.COL_SOURCE_DIRS_CSV
+                        + ") VALUES ('com.example:lib', '" + longSourceDirs + "')");
+
+                // then it reads back in full
+                try (ResultSet resultSet = statement.executeQuery("SELECT " + TiaSchema.COL_SOURCE_DIRS_CSV
+                        + " FROM " + TiaSchema.TABLE_TIA_LIBRARY)) {
+                    assertTrue(resultSet.next());
+                    assertEquals(longSourceDirs, resultSet.getString(1));
+                }
+            }
+        } finally {
+            provider.close();
+        }
+    }
+
+    /**
+     * Build a string of one character repeated, since Java 8 has no {@code String.repeat}.
+     *
+     * @param c the character to repeat
+     * @param count how many times to repeat it
+     * @return the repeated string
+     */
+    private static String repeat(final char c, final int count) {
+        StringBuilder builder = new StringBuilder(count);
+        for (int i = 0; i < count; i++) {
+            builder.append(c);
+        }
+        return builder.toString();
+    }
+
+    @Test
+    void freshDbStoresTriggerNamesLongerThan1024Characters(@TempDir Path dir) throws Exception {
+        // given a freshly bootstrapped database and a history row for a trigger to belong to
+        H2ConnectionProvider provider = new H2ConnectionProvider(H2ConnectionSettings.embedded(dir.toString()));
+        String longName = LongTriggerNames.highArityConstructorDescriptor();
+        try (Connection connection = provider.get()) {
+            new SchemaManager(new H2Dialect(), opening(provider, new AtomicInteger()), provider.jdbcUrl())
+                    .ensureSchema(connection);
+            try (Statement statement = connection.createStatement()) {
+                statement.execute("INSERT INTO " + TiaSchema.TABLE_TIA_TEST_RUN_HISTORY + " ("
+                        + TiaSchema.COL_ID + ", " + TiaSchema.COL_RUN_TIMESTAMP + ") VALUES ('h1', 1)");
+
+                // when a trigger with a name over 1024 characters is written to the history table
+                statement.execute("INSERT INTO " + TiaSchema.TABLE_TIA_TEST_RUN_HISTORY_TRIGGER + " ("
+                        + TiaSchema.COL_HISTORY_ID + ", " + TiaSchema.COL_TRIGGER_TYPE + ", "
+                        + TiaSchema.COL_TRIGGER_NAME + ", " + TiaSchema.COL_TEST_COUNT
+                        + ") VALUES ('h1', 'SOURCE_METHOD', '" + longName + "', 1)");
+
+                // then it reads back in full
+                try (ResultSet resultSet = statement.executeQuery("SELECT " + TiaSchema.COL_TRIGGER_NAME
+                        + " FROM " + TiaSchema.TABLE_TIA_TEST_RUN_HISTORY_TRIGGER)) {
+                    assertTrue(resultSet.next());
+                    assertEquals(longName, resultSet.getString(1));
+                }
             }
         } finally {
             provider.close();

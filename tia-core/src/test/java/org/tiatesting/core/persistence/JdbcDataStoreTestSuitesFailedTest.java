@@ -44,7 +44,7 @@ class JdbcDataStoreTestSuitesFailedTest {
         DataStore store = newStore(dir);
         try {
             store.persistTestSuitesFailed(Collections.emptySet(), SEEDED_SUITES);
-            Set<String> tooLong = Collections.singleton(repeat('x', 300));
+            Set<String> tooLong = Collections.singleton(repeat('x', 600));
 
             // when
             assertThrows(RuntimeException.class, () -> store.persistTestSuitesFailed(SEEDED_SUITES, tooLong));
@@ -63,6 +63,30 @@ class JdbcDataStoreTestSuitesFailedTest {
      *
      * @param dir a fresh temp directory used as the embedded H2 database location
      */
+    /**
+     * Verifies a failed suite whose name is longer than 255 characters - the width the column was
+     * once limited to - is stored and read back in full, up to the 500 characters every other
+     * suite-name column allows.
+     *
+     * @param dir a fresh temp directory used as the embedded H2 database location
+     */
+    @Test
+    void aFailedSuiteNameUpTo500CharactersIsStoredInFull(@TempDir Path dir) {
+        // given
+        DataStore store = newStore(dir);
+        try {
+            Set<String> longName = Collections.singleton("com.example." + repeat('x', 400));
+
+            // when
+            store.persistTestSuitesFailed(Collections.emptySet(), longName);
+
+            // then
+            assertEquals(longName, store.getTestSuitesFailed());
+        } finally {
+            store.close();
+        }
+    }
+
     @Test
     void clearingASuiteLeavesTheOtherStoredSuitesUntouched(@TempDir Path dir) {
         // given

@@ -346,8 +346,12 @@ class DistributedRunRepository extends JdbcRepository {
      * staged" from "staged as empty". Mirrors {@link TestRunHistoryRepository#persistTestRunTriggers}'s
      * delete-then-batch-insert shape, keyed by run id instead of history id.
      *
-     * <p>Calls {@link SchemaManager#ensureSchema(Connection)} first, since this can be the first call any
-     * caller makes on a freshly created per-branch schema.
+     * <p>The deletes and inserts run in one transaction, so a failed write (a rejected trigger row,
+     * say) leaves whatever was staged before untouched rather than a half-written breakdown.
+     *
+     * <p>Calls {@link SchemaManager#ensureSchema(Connection)} first, outside the transaction because
+     * H2 commits DDL implicitly, since this can be the first call any caller makes on a freshly
+     * created per-branch schema.
      *
      * @param runId the distributed run these triggers belong to
      * @param details the breakdown to stage; null is treated as {@link TestRunSelectionDetails#empty()}
@@ -356,48 +360,61 @@ class DistributedRunRepository extends JdbcRepository {
         TestRunSelectionDetails toPersist = details == null ? TestRunSelectionDetails.empty() : details;
         Connection connection = getConnection();
         try {
+            // H2 implicitly commits on DDL, so this must run before setAutoCommit(false) - running
+            // it inside the transaction would silently break atomicity.
             schemaManager.ensureSchema(connection);
-            try (PreparedStatement delete = connection.prepareStatement(
-                    "DELETE FROM " + TABLE_TIA_DISTRIBUTED_RUN_SELECTION + " WHERE " + COL_RUN_ID + " = ?")) {
-                delete.setString(1, runId);
-                delete.executeUpdate();
-            }
-            try (PreparedStatement delete = connection.prepareStatement(
-                    "DELETE FROM " + TABLE_TIA_DISTRIBUTED_RUN_TRIGGER + " WHERE " + COL_RUN_ID + " = ?")) {
-                delete.setString(1, runId);
-                delete.executeUpdate();
-            }
-            String insertCounters = "INSERT INTO " + TABLE_TIA_DISTRIBUTED_RUN_SELECTION + " ("
-                    + COL_RUN_ID + ", " + COL_NUM_MODIFIED_TEST_FILES + ", " + COL_NUM_NEW_TEST_FILES + ", "
-                    + COL_NUM_PREVIOUSLY_FAILED + ", " + COL_NUM_UNSEALED_MAPPING + ", "
-                    + COL_NUM_PENDING_LIBRARY + ", " + COL_NUM_TEST_SUPPORT_DEPENDANTS
-                    + ") VALUES (?, ?, ?, ?, ?, ?, ?)";
-            try (PreparedStatement ps = connection.prepareStatement(insertCounters)) {
-                ps.setString(1, runId);
-                ps.setInt(2, toPersist.getNumModifiedTestFiles());
-                ps.setInt(3, toPersist.getNumNewTestFiles());
-                ps.setInt(4, toPersist.getNumPreviouslyFailed());
-                ps.setInt(5, toPersist.getNumUnsealedMapping());
-                ps.setInt(6, toPersist.getNumPendingLibrary());
-                ps.setInt(7, toPersist.getNumTestSupportDependants());
-                ps.executeUpdate();
-            }
-            List<TestRunTrigger> triggers = toPersist.getTriggers();
-            if (!triggers.isEmpty()) {
-                String insertTrigger = "INSERT INTO " + TABLE_TIA_DISTRIBUTED_RUN_TRIGGER + " ("
-                        + COL_RUN_ID + ", " + COL_TRIGGER_TYPE + ", " + COL_TRIGGER_NAME + ", "
-                        + COL_TRIGGER_METHOD_ID + ", " + COL_TEST_COUNT + ") VALUES (?, ?, ?, ?, ?)";
-                try (PreparedStatement ps = connection.prepareStatement(insertTrigger)) {
-                    for (TestRunTrigger t : triggers) {
-                        ps.setString(1, runId);
-                        ps.setString(2, t.getType().name());
-                        ps.setString(3, t.getName());
-                        setNullableInt(ps, 4, t.getMethodId());
-                        ps.setInt(5, t.getTestCount());
-                        ps.addBatch();
-                    }
-                    ps.executeBatch();
+            connection.setAutoCommit(false);
+            try {
+                try (PreparedStatement delete = connection.prepareStatement(
+                        "DELETE FROM " + TABLE_TIA_DISTRIBUTED_RUN_SELECTION + " WHERE " + COL_RUN_ID + " = ?")) {
+                    delete.setString(1, runId);
+                    delete.executeUpdate();
                 }
+                try (PreparedStatement delete = connection.prepareStatement(
+                        "DELETE FROM " + TABLE_TIA_DISTRIBUTED_RUN_TRIGGER + " WHERE " + COL_RUN_ID + " = ?")) {
+                    delete.setString(1, runId);
+                    delete.executeUpdate();
+                }
+                String insertCounters = "INSERT INTO " + TABLE_TIA_DISTRIBUTED_RUN_SELECTION + " ("
+                        + COL_RUN_ID + ", " + COL_NUM_MODIFIED_TEST_FILES + ", " + COL_NUM_NEW_TEST_FILES + ", "
+                        + COL_NUM_PREVIOUSLY_FAILED + ", " + COL_NUM_UNSEALED_MAPPING + ", "
+                        + COL_NUM_PENDING_LIBRARY + ", " + COL_NUM_TEST_SUPPORT_DEPENDANTS
+                        + ") VALUES (?, ?, ?, ?, ?, ?, ?)";
+                try (PreparedStatement ps = connection.prepareStatement(insertCounters)) {
+                    ps.setString(1, runId);
+                    ps.setInt(2, toPersist.getNumModifiedTestFiles());
+                    ps.setInt(3, toPersist.getNumNewTestFiles());
+                    ps.setInt(4, toPersist.getNumPreviouslyFailed());
+                    ps.setInt(5, toPersist.getNumUnsealedMapping());
+                    ps.setInt(6, toPersist.getNumPendingLibrary());
+                    ps.setInt(7, toPersist.getNumTestSupportDependants());
+                    ps.executeUpdate();
+                }
+                List<TestRunTrigger> triggers = toPersist.getTriggers();
+                if (!triggers.isEmpty()) {
+                    String insertTrigger = "INSERT INTO " + TABLE_TIA_DISTRIBUTED_RUN_TRIGGER + " ("
+                            + COL_RUN_ID + ", " + COL_TRIGGER_TYPE + ", " + COL_TRIGGER_NAME + ", "
+                            + COL_TRIGGER_METHOD_ID + ", " + COL_TEST_COUNT + ") VALUES (?, ?, ?, ?, ?)";
+                    try (PreparedStatement ps = connection.prepareStatement(insertTrigger)) {
+                        for (TestRunTrigger t : triggers) {
+                            ps.setString(1, runId);
+                            ps.setString(2, t.getType().name());
+                            ps.setString(3, t.getName());
+                            setNullableInt(ps, 4, t.getMethodId());
+                            ps.setInt(5, t.getTestCount());
+                            ps.addBatch();
+                        }
+                        ps.executeBatch();
+                    }
+                }
+                connection.commit();
+            } catch (SQLException | RuntimeException e) {
+                try {
+                    connection.rollback();
+                } catch (SQLException rollbackFailure) {
+                    e.addSuppressed(rollbackFailure);
+                }
+                throw e;
             }
         } catch (SQLException e) {
             throw new TiaPersistenceException(e);

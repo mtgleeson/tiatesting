@@ -19,6 +19,18 @@ import static org.tiatesting.core.persistence.TiaSchema.*;
  * earlier Tia whose schema no longer matches is dropped and re-created rather than upgraded.
  */
 class SchemaManager {
+    // TEMPORARY: the columns created narrower than they are now, each with the width it was created
+    // with and the type it is widened to. Remove with widenNarrowColumns().
+    private static final NarrowColumn[] NARROW_COLUMNS = {
+            // A SOURCE_METHOD trigger's name is a full method descriptor.
+            new NarrowColumn(TABLE_TIA_TEST_RUN_HISTORY_TRIGGER, COL_TRIGGER_NAME, 1024, "VARCHAR"),
+            new NarrowColumn(TABLE_TIA_DISTRIBUTED_RUN_TRIGGER, COL_TRIGGER_NAME, 1024, "VARCHAR"),
+            // Brought in line with every other suite-name column.
+            new NarrowColumn(TABLE_TIA_TEST_SUITES_FAILED, COL_TEST_SUITE_NAME, 255, "VARCHAR(500)"),
+            // A CSV of absolute paths, one per source directory of a possibly many-module library.
+            new NarrowColumn(TABLE_TIA_LIBRARY, COL_SOURCE_DIRS_CSV, 2000, "VARCHAR"),
+    };
+
     private final Logger log = LoggerFactory.getLogger(SchemaManager.class);
     private final SqlDialect dialect;
     private final Supplier<Connection> connections;
@@ -55,8 +67,9 @@ class SchemaManager {
      * check - see {@link #addTestRunTables()} - the TEMPORARY group counter column drop - see
      * {@link #dropGroupCounterColumns()} - the TEMPORARY updates-mapping column add - see {@link
      * #addUpdatesMappingColumn()} - the TEMPORARY coverage-failure column add - see {@link
-     * #addCoverageFailureColumn()} - and the TEMPORARY library line columns add - see {@link
-     * #addLibraryLineColumns()}.
+     * #addCoverageFailureColumn()} - the TEMPORARY library line columns add - see {@link
+     * #addLibraryLineColumns()} - and the TEMPORARY narrow column widening - see {@link
+     * #widenNarrowColumns()}.
      *
      * @param connection the connection to check on
      * @return {@code true} if the Tia DB already existed before this call (or an earlier call
@@ -92,6 +105,9 @@ class SchemaManager {
         }
         if (dbExisted && lacksColumn(connection, TABLE_TIA_LIBRARY_PUBLISH, COL_SOURCE_LINE)) {
             addLibraryLineColumns();
+        }
+        if (dbExisted && hasNarrowColumn(connection)) {
+            widenNarrowColumns();
         }
 
         schemaEnsured = true;
@@ -218,6 +234,138 @@ class SchemaManager {
             }
         }
         return false;
+    }
+
+    /**
+     * TEMPORARY: read a column's declared size from the JDBC metadata of the connection's schema.
+     * Names are compared the same way as {@link #lacksColumn}. Remove with {@link
+     * #widenNarrowColumns()}.
+     *
+     * @param connection the caller's connection, with the per-branch schema selected
+     * @param table the table name
+     * @param column the column name
+     * @return the column's {@code COLUMN_SIZE}, or -1 when the table or the column is absent
+     * @throws SQLException if the metadata read fails
+     */
+    private static int columnSize(Connection connection, String table, String column) throws SQLException {
+        String schema = connection.getSchema();
+        for (String tableName : new String[]{table.toUpperCase(), table.toLowerCase()}) {
+            try (ResultSet columns = connection.getMetaData().getColumns(null, schema, tableName, null)) {
+                while (columns.next()) {
+                    if (!table.equalsIgnoreCase(columns.getString("TABLE_NAME"))
+                            || (schema != null && !schema.equals(columns.getString("TABLE_SCHEM")))) {
+                        continue;
+                    }
+                    if (column.equalsIgnoreCase(columns.getString("COLUMN_NAME"))) {
+                        return columns.getInt("COLUMN_SIZE");
+                    }
+                }
+            }
+        }
+        return -1;
+    }
+
+    /**
+     * TEMPORARY one-off migration check: report whether any of the {@link #NARROW_COLUMNS} still has
+     * the width it was created with. Remove this method, {@link #columnSize}, {@link
+     * #widenNarrowColumns()}, {@link NarrowColumn}, {@link #NARROW_COLUMNS} and their call in {@link
+     * #ensureSchema} once the shared database has been migrated - Tia otherwise has no migrations
+     * (see the class javadoc).
+     *
+     * <p>Reads JDBC metadata on the caller's connection, like {@link
+     * #hasGroupSuiteFlagColumns(Connection)}, so an already-migrated schema costs one metadata read
+     * per column and opens no connection. A widened column reports a larger size on both H2 and
+     * Postgres (an unbounded one far larger), so only the old width matches.
+     *
+     * @param connection the caller's connection, with the per-branch schema selected
+     * @return true when at least one column is still at its old width
+     * @throws SQLException if a metadata read fails
+     */
+    private static boolean hasNarrowColumn(Connection connection) throws SQLException {
+        for (NarrowColumn narrow : NARROW_COLUMNS) {
+            if (narrow.isAtLegacyWidth(connection)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /**
+     * TEMPORARY one-off migration: widen each of the {@link #NARROW_COLUMNS} still at the width it
+     * was created with:
+     * <ul>
+     *   <li>{@code trigger_name} on {@code tia_test_run_history_trigger} and {@code
+     *   tia_distributed_run_trigger}, from {@code VARCHAR(1024)} to unbounded. A {@code
+     *   SOURCE_METHOD} trigger's name is a full method descriptor, which a high-arity constructor
+     *   can take past 1024 characters, failing the plan step's trigger write.</li>
+     *   <li>{@code tia_test_suites_failed.test_suite_name}, from {@code VARCHAR(255)} to {@code
+     *   VARCHAR(500)}, the width of every other suite-name column, so a failed suite whose name is
+     *   stored elsewhere can be stored here too.</li>
+     *   <li>{@code tia_library.source_dirs_csv}, from {@code VARCHAR(2000)} to unbounded, since a
+     *   library with many modules lists more absolute paths than 2000 characters hold.</li>
+     * </ul>
+     * See {@link #hasNarrowColumn(Connection)} for when to remove it.
+     *
+     * <p>{@code SET DATA TYPE} is accepted by both H2 and Postgres, keeps the column's {@code NOT
+     * NULL} and primary key, and on Postgres widening a varchar doesn't rewrite the table. Each
+     * column's width is checked again on this connection and only a column still at its old width is
+     * altered, so a column another JVM already widened is left alone; re-running the statement on a
+     * widened column would change nothing anyway, so two JVMs migrating the same schema at once is
+     * harmless. Runs on a fresh connection, like {@link #createTiaDB()}, so the DDL (which H2 commits
+     * implicitly) never touches a caller's transaction.
+     *
+     * @throws TiaPersistenceException if a metadata read or a statement fails
+     */
+    private void widenNarrowColumns() {
+        try (Connection connection = connections.get();
+             Statement statement = connection.createStatement()) {
+            for (NarrowColumn narrow : NARROW_COLUMNS) {
+                if (narrow.isAtLegacyWidth(connection)) {
+                    log.info("Widening {}.{} to {} at {}", narrow.table, narrow.column, narrow.widenedType, jdbcUrl);
+                    statement.execute("ALTER TABLE " + narrow.table + " ALTER COLUMN " + narrow.column
+                            + " SET DATA TYPE " + narrow.widenedType);
+                }
+            }
+        } catch (SQLException e) {
+            throw new TiaPersistenceException(e);
+        }
+    }
+
+    /**
+     * TEMPORARY: a varchar column created narrower than the schema now declares it, for {@link
+     * #widenNarrowColumns()}. Remove with it.
+     */
+    private static final class NarrowColumn {
+        private final String table;
+        private final String column;
+        private final int legacyWidth;
+        private final String widenedType;
+
+        /**
+         * Describe one column to widen.
+         *
+         * @param table the table holding the column
+         * @param column the column name
+         * @param legacyWidth the width the column was created with
+         * @param widenedType the SQL type it is widened to, as the current DDL declares it
+         */
+        NarrowColumn(String table, String column, int legacyWidth, String widenedType) {
+            this.table = table;
+            this.column = column;
+            this.legacyWidth = legacyWidth;
+            this.widenedType = widenedType;
+        }
+
+        /**
+         * Report whether the column still has the width it was created with.
+         *
+         * @param connection a connection with the per-branch schema selected
+         * @return true when the column exists and its declared size is the old width
+         * @throws SQLException if the metadata read fails
+         */
+        boolean isAtLegacyWidth(Connection connection) throws SQLException {
+            return columnSize(connection, table, column) == legacyWidth;
+        }
     }
 
     /**
@@ -352,8 +500,10 @@ class SchemaManager {
                 COL_CAPTURE_OVERHEAD_PER_SUITE_MS + " BIGINT DEFAULT 0, " +
                 COL_NUM_OVERHEAD_MEASUREMENTS + " BIGINT DEFAULT 0)";
 
-        String createTestSuitesFailedTableSql = "CREATE TABLE IF NOT EXISTS " + TABLE_TIA_TEST_SUITES_FAILED + " " +
-                "(" + COL_TEST_SUITE_NAME + " VARCHAR(255) PRIMARY KEY)";
+        // Same width as tia_test_suite.name and every other suite-name column, so any suite Tia
+        // tracks can be recorded as failed.
+        String createTestSuitesFailedTableSql ="CREATE TABLE IF NOT EXISTS " + TABLE_TIA_TEST_SUITES_FAILED + " " +
+                "(" + COL_TEST_SUITE_NAME + " VARCHAR(500) PRIMARY KEY)";
 
         // method_name is declared unbounded (VARCHAR with no length) because it stores a method's
         // full descriptor including its complete parameter-type list, which can exceed any fixed
@@ -536,7 +686,9 @@ class SchemaManager {
         return "CREATE TABLE IF NOT EXISTS " + TABLE_TIA_LIBRARY + " ("
                 + COL_GROUP_ARTIFACT + " VARCHAR(512) PRIMARY KEY, "
                 + COL_PROJECT_DIR + " VARCHAR(1000), "
-                + COL_SOURCE_DIRS_CSV + " VARCHAR(2000), "
+                // Unbounded: a CSV of absolute paths, one per source directory of the library's
+                // modules, has no natural limit.
+                + COL_SOURCE_DIRS_CSV + " VARCHAR, "
                 + COL_MAPPING_BASELINE_COMMIT + " VARCHAR(128), "
                 + COL_LAST_APPLIED_SEQ + " BIGINT, "
                 + COL_FOLLOWED_LINE + " VARCHAR(2000))";
@@ -660,7 +812,9 @@ class SchemaManager {
         return "CREATE TABLE IF NOT EXISTS " + TABLE_TIA_TEST_RUN_HISTORY_TRIGGER + " ("
                 + COL_HISTORY_ID + " VARCHAR(64) NOT NULL, "
                 + COL_TRIGGER_TYPE + " VARCHAR(16) NOT NULL, "
-                + COL_TRIGGER_NAME + " VARCHAR(1024) NOT NULL, "
+                // Unbounded, like tia_source_method.method_name: a SOURCE_METHOD trigger's name is
+                // the method's full descriptor, which can exceed any fixed width.
+                + COL_TRIGGER_NAME + " VARCHAR NOT NULL, "
                 + COL_TEST_COUNT + " INT NOT NULL, "
                 + "FOREIGN KEY (" + COL_HISTORY_ID + ") REFERENCES " + TABLE_TIA_TEST_RUN_HISTORY
                 + "(" + COL_ID + ") ON DELETE CASCADE)";
@@ -940,7 +1094,8 @@ class SchemaManager {
         return "CREATE TABLE IF NOT EXISTS " + TABLE_TIA_DISTRIBUTED_RUN_TRIGGER + " ("
                 + COL_RUN_ID + " VARCHAR(255) NOT NULL, "
                 + COL_TRIGGER_TYPE + " VARCHAR(16) NOT NULL, "
-                + COL_TRIGGER_NAME + " VARCHAR(1024) NOT NULL, "
+                // Unbounded for the same reason as tia_test_run_history_trigger.trigger_name.
+                + COL_TRIGGER_NAME + " VARCHAR NOT NULL, "
                 + COL_TRIGGER_METHOD_ID + " INT, "
                 + COL_TEST_COUNT + " INT NOT NULL)";
     }

@@ -3,6 +3,8 @@ package org.tiatesting.core.persistence;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.tiatesting.core.distributed.DistributedRunSealer;
+import org.tiatesting.core.distributed.DistributedRunnerContext;
 import org.tiatesting.core.library.LibraryImpactDrainResult;
 import org.tiatesting.core.model.DistributedRun;
 import org.tiatesting.core.model.DistributedRunGroup;
@@ -10,8 +12,10 @@ import org.tiatesting.core.model.DistributedRunGroupStatus;
 import org.tiatesting.core.model.DistributedRunPlan;
 import org.tiatesting.core.model.DistributedRunRetention;
 import org.tiatesting.core.model.SelectionMode;
+import org.tiatesting.core.model.TestRunHistoryEntry;
 import org.tiatesting.core.model.TestRunSelectionDetails;
 import org.tiatesting.core.model.TestRunTrigger;
+import org.tiatesting.core.model.TiaData;
 import org.tiatesting.core.persistence.connection.H2ConnectionProvider;
 import org.tiatesting.core.persistence.dialect.H2Dialect;
 import org.tiatesting.core.persistence.h2.H2ConnectionSettings;
@@ -20,6 +24,7 @@ import java.io.File;
 import java.sql.Connection;
 import java.sql.ResultSet;
 import java.sql.Statement;
+import java.time.Instant;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.HashMap;
@@ -912,6 +917,72 @@ class JdbcDataStoreDistributedPlanTest {
      * both run-id-keyed selection tables, exactly as from the plan tables, so a replanned build
      * never risks reading a previous run's stale breakdown.
      */
+    /**
+     * Verify that a {@code SOURCE_METHOD} trigger whose name is longer than 1024 characters - a
+     * high-arity constructor's full descriptor - is staged by the plan step and copied onto the
+     * build's history row by the seal, in full both times. A zero-group plan is used because the
+     * plan step seals it inline, which runs the real sealer without any runner.
+     */
+    @Test
+    void shouldStageAndSealATriggerNameLongerThan1024Characters() {
+        // given a sealed prior commit, a zero-group plan, and its staged breakdown with a long
+        // source-method trigger name
+        TiaData core = dataStore.getTiaCore();
+        core.setCommitValue("prior-commit");
+        core.setLastUpdated(Instant.now());
+        dataStore.persistCoreData(core);
+        String longName = LongTriggerNames.highArityConstructorDescriptor();
+        TestRunSelectionDetails details = new TestRunSelectionDetails(Collections.singletonList(
+                new TestRunTrigger(TestRunTrigger.Type.SOURCE_METHOD, longName, 101, 89)),
+                0, 0, 0, 0, 0, 0, SelectionMode.SELECTIVE);
+        dataStore.persistDistributedRunPlan(new DistributedRunPlan(
+                DistributedRun.open("run-long", "main", "commit-2", 0, 1, null, 0L, 1234L,
+                        SelectionMode.SELECTIVE, "CI", true),
+                Collections.emptyList(), Collections.emptyMap(), null));
+
+        // when
+        dataStore.persistDistributedRunSelectionDetails("run-long", details);
+        TestRunSelectionDetails staged = dataStore.readDistributedRunSelectionDetails("run-long");
+        boolean sealed = new DistributedRunSealer(dataStore,
+                DistributedRunnerContext.forPlanner("run-long")).sealIfElected(true, true, 9000L);
+
+        // then the name is staged and recorded on the history row without truncation
+        assertTrue(longName.length() > 1024);
+        assertEquals(longName, staged.getTriggers().get(0).getName());
+        assertTrue(sealed);
+        List<TestRunHistoryEntry> history = dataStore.readTestRunHistory();
+        assertEquals(1, history.size());
+        List<TestRunTrigger> recorded = dataStore.readTestRunTriggers(history.get(0).getId());
+        assertEquals(1, recorded.size());
+        assertEquals(longName, recorded.get(0).getName());
+    }
+
+    /**
+     * Verify that a staging write whose trigger batch fails part way leaves the previously staged
+     * breakdown exactly as it was: the deletes, the counters row and the batch entries before the
+     * rejected one are all rolled back with it.
+     */
+    @Test
+    void shouldKeepThePreviousBreakdownWhenAStagingWriteFails() {
+        // given a staged breakdown, and a new one whose second trigger the database rejects
+        dataStore.persistDistributedRunSelectionDetails("run-1", sampleSelectionDetails());
+        TestRunSelectionDetails rejected = new TestRunSelectionDetails(Arrays.asList(
+                new TestRunTrigger(TestRunTrigger.Type.SOURCE_METHOD, "com.example.B.bar()V", 888, 3),
+                new TestRunTrigger(TestRunTrigger.Type.SOURCE_METHOD, null, 889, 2)),
+                7, 7, 0, 7, 7, 7, SelectionMode.SELECTIVE);
+
+        // when
+        assertThrows(TiaPersistenceException.class,
+                () -> dataStore.persistDistributedRunSelectionDetails("run-1", rejected));
+        TestRunSelectionDetails read = dataStore.readDistributedRunSelectionDetails("run-1");
+
+        // then
+        assertEquals(1, read.getNumModifiedTestFiles());
+        assertEquals(2, read.getTriggers().size());
+        assertEquals("always-run-smoke", read.getTriggers().get(0).getName());
+        assertEquals("com.example.A.foo()V", read.getTriggers().get(1).getName());
+    }
+
     @Test
     void shouldClearAStagedBreakdownWhenANewPlanIsWritten() {
         // given

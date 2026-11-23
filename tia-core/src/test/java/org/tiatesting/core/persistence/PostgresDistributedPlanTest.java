@@ -9,7 +9,9 @@ import org.tiatesting.core.model.DistributedRun;
 import org.tiatesting.core.model.DistributedRunGroup;
 import org.tiatesting.core.model.DistributedRunPlan;
 import org.tiatesting.core.model.DistributedRunRetention;
+import org.tiatesting.core.model.TestRunHistoryEntry;
 import org.tiatesting.core.model.TestRunSelectionDetails;
+import org.tiatesting.core.model.TestRunTrigger;
 import org.tiatesting.core.distributed.DistributedRunSealer;
 import org.tiatesting.core.distributed.DistributedRunnerContext;
 import org.tiatesting.core.model.ClassImpactTracker;
@@ -34,6 +36,7 @@ import java.util.Map;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.junit.jupiter.api.Assumptions.assumeTrue;
 
@@ -289,6 +292,75 @@ class PostgresDistributedPlanTest {
         assertEquals(9, catalogue.get(101).getLineNumberEnd());
         assertEquals(4L, catalogue.get(101).getExecutedRunCount());
         assertEquals(2L, catalogue.get(101).getTriggeredRunCount());
+    }
+
+    /**
+     * Verify on Postgres that a {@code SOURCE_METHOD} trigger whose name is longer than 1024
+     * characters - a high-arity constructor's full descriptor - is staged by the plan step and
+     * copied onto the build's history row by the seal, in full both times. A zero-group plan is
+     * used because the plan step seals it inline, which runs the real sealer without any runner.
+     */
+    @Test
+    void shouldStageAndSealATriggerNameLongerThan1024CharactersOnPostgres() {
+        // given a sealed prior commit, a zero-group plan, and its staged breakdown with a long
+        // source-method trigger name
+        TiaData core = postgresStore.getTiaCore();
+        core.setCommitValue("prior-commit");
+        core.setLastUpdated(Instant.now());
+        postgresStore.persistCoreData(core);
+        String longName = LongTriggerNames.highArityConstructorDescriptor();
+        TestRunSelectionDetails details = new TestRunSelectionDetails(Collections.singletonList(
+                new TestRunTrigger(TestRunTrigger.Type.SOURCE_METHOD, longName, 101, 89)),
+                0, 0, 0, 0, 0, 0, SelectionMode.SELECTIVE);
+        postgresStore.persistDistributedRunPlan(new DistributedRunPlan(
+                DistributedRun.open("pg-run-long", BRANCH, "commit-2", 0, 1, null, 0L, 1234L,
+                        SelectionMode.SELECTIVE, "CI", true),
+                Collections.emptyList(), Collections.emptyMap(), null));
+
+        // when
+        postgresStore.persistDistributedRunSelectionDetails("pg-run-long", details);
+        TestRunSelectionDetails staged = postgresStore.readDistributedRunSelectionDetails("pg-run-long");
+        boolean sealed = new DistributedRunSealer(postgresStore,
+                DistributedRunnerContext.forPlanner("pg-run-long")).sealIfElected(true, true, 9000L);
+
+        // then the name is staged and recorded on the history row without truncation
+        assertTrue(longName.length() > 1024);
+        assertEquals(longName, staged.getTriggers().get(0).getName());
+        assertTrue(sealed);
+        List<TestRunHistoryEntry> history = postgresStore.readTestRunHistory();
+        assertEquals(1, history.size());
+        List<TestRunTrigger> recorded = postgresStore.readTestRunTriggers(history.get(0).getId());
+        assertEquals(1, recorded.size());
+        assertEquals(longName, recorded.get(0).getName());
+    }
+
+    /**
+     * Verify on Postgres that a staging write whose trigger batch fails part way leaves the
+     * previously staged breakdown exactly as it was. pgjdbc in autocommit would have committed the
+     * deletes, the counters row and the batch entries before the rejected one; the transaction
+     * rolls all of them back.
+     */
+    @Test
+    void shouldKeepThePreviousBreakdownWhenAStagingWriteFailsOnPostgres() {
+        // given a staged breakdown, and a new one whose second trigger the database rejects
+        TestRunSelectionDetails staged = new TestRunSelectionDetails(Collections.singletonList(
+                new TestRunTrigger(TestRunTrigger.Type.SOURCE_METHOD, "com.example.A.foo()V", 777, 5)),
+                1, 0, 0, 0, 0, 0, SelectionMode.SELECTIVE);
+        postgresStore.persistDistributedRunSelectionDetails("pg-run-1", staged);
+        TestRunSelectionDetails rejected = new TestRunSelectionDetails(Arrays.asList(
+                new TestRunTrigger(TestRunTrigger.Type.SOURCE_METHOD, "com.example.B.bar()V", 888, 3),
+                new TestRunTrigger(TestRunTrigger.Type.SOURCE_METHOD, null, 889, 2)),
+                7, 7, 0, 7, 7, 7, SelectionMode.SELECTIVE);
+
+        // when
+        assertThrows(TiaPersistenceException.class,
+                () -> postgresStore.persistDistributedRunSelectionDetails("pg-run-1", rejected));
+        TestRunSelectionDetails read = postgresStore.readDistributedRunSelectionDetails("pg-run-1");
+
+        // then
+        assertEquals(1, read.getNumModifiedTestFiles());
+        assertEquals(1, read.getTriggers().size());
+        assertEquals("com.example.A.foo()V", read.getTriggers().get(0).getName());
     }
 
     /**
