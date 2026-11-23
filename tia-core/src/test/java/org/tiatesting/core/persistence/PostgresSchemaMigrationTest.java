@@ -23,6 +23,7 @@ import java.sql.SQLException;
 import java.sql.Statement;
 import java.util.Collections;
 import java.util.List;
+import java.util.Set;
 
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -34,7 +35,8 @@ import static org.junit.jupiter.api.Assumptions.assumeTrue;
  * TEMPORARY: covers the one-off migrations that add the {@code observed} and {@code unrunnable}
  * columns to an existing {@code tia_distributed_run_group_suite} table, and the {@code
  * num_test_support_dependants} column to the history and selection-staging tables, against a real
- * Postgres - and the one that widens {@code trigger_name} on the two trigger tables. Postgres folds
+ * Postgres - and the one that widens the columns created too narrow ({@code trigger_name} on the
+ * two trigger tables, the failed-suite name and the library source dirs). Postgres folds
  * identifiers to lower case, unlike H2, so the column metadata checks are exercised on both. Remove
  * each test together with its migration in {@link SchemaManager}.
  *
@@ -208,6 +210,49 @@ class PostgresSchemaMigrationTest {
         // then both columns are back and hold the lines
         assertEquals("main", postgresStore.readTrackedLibraries().get("com.example:lib").getFollowedLine());
         assertEquals("main", postgresStore.readLibraryPublishes("com.example:lib").get(0).getSourceLine());
+    }
+
+    @Test
+    void existingPostgresSchemaWithNarrowFailedSuiteAndSourceDirsColumnsGetsThemWidened() throws Exception {
+        // given a schema created by one store, then narrowed back to the old failed-suite and
+        // library source-dirs widths
+        DataStore creator = DataStoreFactory.fromConfig(null, POSTGRES_URL, POSTGRES_USER, POSTGRES_PASSWORD,
+                null, BRANCH, null);
+        creator.getTiaData();
+        creator.close();
+        executeInBranchSchema(
+                "ALTER TABLE " + TiaSchema.TABLE_TIA_TEST_SUITES_FAILED + " ALTER COLUMN "
+                        + TiaSchema.COL_TEST_SUITE_NAME + " TYPE VARCHAR(255)",
+                "ALTER TABLE " + TiaSchema.TABLE_TIA_LIBRARY + " ALTER COLUMN "
+                        + TiaSchema.COL_SOURCE_DIRS_CSV + " TYPE VARCHAR(2000)");
+        StringBuilder sourceDirs = new StringBuilder();
+        for (int i = 0; i < 40; i++) {
+            sourceDirs.append(i == 0 ? "" : ",").append("/builds/widgets/modules/widgets-module-").append(i)
+                    .append("/src/main/java");
+        }
+        StringBuilder suite = new StringBuilder("com.example.widgets.WidgetAssemblyTest");
+        for (int i = 0; i < 12; i++) {
+            suite.append("$NestedScenarioGroupNumber").append(i);
+        }
+        Set<String> failed = Collections.singleton(suite.toString());
+
+        // when a later store makes first contact and records a library with many source dirs and
+        // a failed suite with a long nested-class name
+        postgresStore = DataStoreFactory.fromConfig(null, POSTGRES_URL, POSTGRES_USER, POSTGRES_PASSWORD,
+                null, BRANCH, null);
+        postgresStore.getTiaData();
+        postgresStore.persistTrackedLibrary(new TrackedLibrary("com.example:lib", "/builds/widgets",
+                sourceDirs.toString()));
+        postgresStore.persistTestSuitesFailed(Collections.<String>emptySet(), failed);
+        postgresStore.persistTestSuitesFailed(Collections.<String>emptySet(), failed);
+
+        // then both values read back in full, and the repeated failed-suite write still finds the
+        // name's key
+        assertTrue(sourceDirs.length() > 2000);
+        assertTrue(suite.length() > 255 && suite.length() <= 500);
+        assertEquals(sourceDirs.toString(),
+                postgresStore.readTrackedLibraries().get("com.example:lib").getSourceDirsCsv());
+        assertEquals(failed, postgresStore.getTestSuitesFailed());
     }
 
     @Test
