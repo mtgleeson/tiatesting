@@ -52,6 +52,8 @@ class PublishLibStampMojoDiscoveryTest {
         assertEquals(1, publishesIn(dbDir, mainline));
         assertEquals(1, publishesIn(dbDir, future));
         assertEquals("libraries-automation", lineOfFirstPublish(dbDir, mainline));
+        assertEquals(StubVCSReader.LOCATION_OF + new File(dbDir, "mylib").getAbsolutePath(),
+                moduleRootOfFirstPublish(dbDir, mainline));
         assertEquals(Arrays.asList(future, mainline),
                 DataStoreFactory.findSchemasTrackingLibrary(dbDir.getAbsolutePath(), null, null, null, null, LIB));
     }
@@ -103,6 +105,20 @@ class PublishLibStampMojoDiscoveryTest {
     }
 
     /**
+     * Read the module root recorded on the module's first publish in one schema.
+     *
+     * @param dbDir the embedded database directory
+     * @param schemaName the schema to read
+     * @return the recorded module root
+     */
+    private static String moduleRootOfFirstPublish(final File dbDir, final String schemaName) {
+        try (DataStore verify = DataStoreFactory.forSchema(dbDir.getAbsolutePath(), null, null, null, null,
+                schemaName)) {
+            return verify.readLibraryPublishes(LIB).get(0).getModuleRoot();
+        }
+    }
+
+    /**
      * Read the source line recorded on the module's first publish in one schema.
      *
      * @param dbDir the embedded database directory
@@ -131,6 +147,8 @@ class PublishLibStampMojoDiscoveryTest {
             model.setVersion("1.0.0");
             model.setBuild(new Build());
             this.mavenProject = new MavenProject(model);
+            // A real build always has a POM file, which gives the project its base directory.
+            this.mavenProject.setFile(new File(new File(dbDir, "mylib"), "pom.xml"));
             this.tiaEnabled = true;
             this.tiaUpdateDBMapping = true;
             this.tiaDBFilePath = dbDir.getAbsolutePath();
@@ -156,6 +174,16 @@ class PublishLibStampMojoDiscoveryTest {
 
     /** Fixed-value VCS reader, so the goal reads a head commit without a repository on disk. */
     private static final class StubVCSReader implements VCSReader {
+        private static final String LOCATION_OF = "location-of:";
+
+        /**
+         * Name the module's location after the directory it was asked about, so the test sees
+         * which directory the goal passed.
+         *
+         * @param moduleDir the module directory
+         * @return the directory, prefixed with {@link #LOCATION_OF}
+         */
+        @Override public String getModuleLocation(String moduleDir) { return LOCATION_OF + moduleDir; }
         @Override public String getBranchName() { return "libraries-automation"; }
         @Override public String getHeadCommit() { return "commit-1"; }
         @Override public boolean isHeadBehind(String commit) { return false; }
