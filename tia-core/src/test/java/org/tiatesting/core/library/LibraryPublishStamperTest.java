@@ -54,6 +54,11 @@ class LibraryPublishStamperTest {
     private static final String OTHER_FILE_KEY = "com/example/Other.java";
     private static final int METHOD_LIB = 4242;
     private static final int METHOD_OTHER = 4343;
+    private static final String BASE_TREE = "//libs/billing/releases/1.4.0";
+    private static final String CURRENT_TREE = "//libs/billing/releases/1.4.1";
+    private static final String REL_POM = "rel/billing-core/pom.xml";
+    private static final String REL_SQL_V1 = "rel/billing-core/src/main/resources/db/V1.sql";
+    private static final String REL_SQL_V2 = "rel/billing-core/src/main/resources/db/V2.sql";
 
     private JdbcDataStore dataStore;
     private File tempDir;
@@ -94,7 +99,7 @@ class LibraryPublishStamperTest {
         // when the first publish is stamped
         PublishStampResult result = stamper.stampPublish(dataStore,
                 new StubVCSReader("head-1", diffFor(LIB_FILE_KEY)), LIB, "1.0.0-SNAPSHOT", null,
-                StaticTestSelectionConfig.EMPTY, Collections.<String>emptyList(), "test");
+                StaticTestSelectionConfig.EMPTY, Collections.<String>emptyList(), "test", null);
 
         // then the ledger is seeded, nothing is stamped and the baseline is set to the publish HEAD
         assertEquals(PublishStampResult.Outcome.SEEDED, result.getOutcome());
@@ -103,6 +108,7 @@ class LibraryPublishStamperTest {
         assertEquals(1, dataStore.readLibraryPublishes(LIB).size());
         assertTrue(dataStore.readPendingLibraryImpactedMethods(LIB).isEmpty());
         assertEquals("head-1", dataStore.readTrackedLibraries().get(LIB).getMappingBaselineCommit());
+        assertNull(dataStore.readLibraryPublishes(LIB).get(0).getStampBaselineCommit());
     }
 
     /**
@@ -125,7 +131,7 @@ class LibraryPublishStamperTest {
         // when a publish with a change to the tracked library file is stamped
         PublishStampResult result = stamper.stampPublish(dataStore,
                 new StubVCSReader("head-2", diffFor(LIB_FILE_KEY)), LIB, "1.0.1-SNAPSHOT", jar.getAbsolutePath(),
-                StaticTestSelectionConfig.EMPTY, Collections.<String>emptyList(), "test");
+                StaticTestSelectionConfig.EMPTY, Collections.<String>emptyList(), "test", null);
 
         // then the impacted method is stamped against the assigned sequence
         assertEquals(PublishStampResult.Outcome.STAMPED, result.getOutcome());
@@ -164,7 +170,7 @@ class LibraryPublishStamperTest {
 
         // when the library is published from its own workspace with its own source root
         PublishStampResult result = stamper.stampPublish(dataStore, reader, LIB, "1.0.1", null,
-                StaticTestSelectionConfig.EMPTY, Collections.singletonList(LIB_SRC_DIR), "test");
+                StaticTestSelectionConfig.EMPTY, Collections.singletonList(LIB_SRC_DIR), "test", null);
 
         // then the diff ran over the publishing source root and the impacted method is stamped
         assertEquals(PublishStampResult.Outcome.STAMPED, result.getOutcome());
@@ -190,7 +196,7 @@ class LibraryPublishStamperTest {
 
         // when the publish supplies no source roots of its own
         PublishStampResult result = stamper.stampPublish(dataStore, reader, LIB, "1.0.1", null,
-                StaticTestSelectionConfig.EMPTY, Collections.<String>emptyList(), "test");
+                StaticTestSelectionConfig.EMPTY, Collections.<String>emptyList(), "test", null);
 
         // then the diff ran over the tracked source dir and the impacted method is stamped
         assertEquals(Collections.singleton(METHOD_LIB), result.getStampedMethodIds());
@@ -212,7 +218,7 @@ class LibraryPublishStamperTest {
         // when a publish with an empty diff is stamped
         PublishStampResult result = stamper.stampPublish(dataStore,
                 new StubVCSReader("head-2"), LIB, "1.0.1", null, StaticTestSelectionConfig.EMPTY,
-                Collections.<String>emptyList(), "test");
+                Collections.<String>emptyList(), "test", null);
 
         // then the ledger row exists and no stamp was written
         assertEquals(PublishStampResult.Outcome.STAMPED, result.getOutcome());
@@ -233,7 +239,7 @@ class LibraryPublishStamperTest {
         // when a publish is stamped for the untracked coordinate
         PublishStampResult result = stamper.stampPublish(dataStore,
                 new StubVCSReader("head-1", diffFor(LIB_FILE_KEY)), LIB, "1.0.0", null,
-                StaticTestSelectionConfig.EMPTY, Collections.<String>emptyList(), "test");
+                StaticTestSelectionConfig.EMPTY, Collections.<String>emptyList(), "test", null);
 
         // then nothing was written
         assertEquals(PublishStampResult.Outcome.SKIPPED_NOT_TRACKED, result.getOutcome());
@@ -258,10 +264,10 @@ class LibraryPublishStamperTest {
         // when publish 1 changes Lib.java and publish 2's cumulative diff spans Lib.java and Other.java
         PublishStampResult first = stamper.stampPublish(dataStore,
                 new StubVCSReader("head-2", diffFor(LIB_FILE_KEY)), LIB, "1.0.1-SNAPSHOT", null,
-                StaticTestSelectionConfig.EMPTY, Collections.<String>emptyList(), "test");
+                StaticTestSelectionConfig.EMPTY, Collections.<String>emptyList(), "test", null);
         PublishStampResult second = stamper.stampPublish(dataStore,
                 new StubVCSReader("head-3", diffFor(LIB_FILE_KEY), diffFor(OTHER_FILE_KEY)),
-                LIB, "1.0.1-SNAPSHOT", null, StaticTestSelectionConfig.EMPTY, Collections.<String>emptyList(), "test");
+                LIB, "1.0.1-SNAPSHOT", null, StaticTestSelectionConfig.EMPTY, Collections.<String>emptyList(), "test", null);
 
         // then the sequences advance and the second stamp is the cumulative superset
         assertEquals(1L, first.getPublishSeq());
@@ -292,7 +298,7 @@ class LibraryPublishStamperTest {
         dataStore.persistTrackedLibrary(lib);
         PublishStampResult first = stamper.stampPublish(dataStore,
                 new StubVCSReader("head-2", diffFor(LIB_FILE_KEY)), LIB, "1.7-SNAPSHOT", null,
-                StaticTestSelectionConfig.EMPTY, Collections.<String>emptyList(), "test");
+                StaticTestSelectionConfig.EMPTY, Collections.<String>emptyList(), "test", null);
         assertEquals(Collections.singleton(METHOD_LIB), first.getStampedMethodIds());
 
         // when a version-only publish follows: Lib.java still differs from the baseline (Diff 1),
@@ -302,7 +308,7 @@ class LibraryPublishStamperTest {
         byBase.put("head-2", Collections.emptySet());
         PublishStampResult second = stamper.stampPublish(dataStore,
                 new StubVCSReader("head-3", setOf(diffFor(LIB_FILE_KEY)), byBase), LIB, "1.7", null,
-                StaticTestSelectionConfig.EMPTY, Collections.<String>emptyList(), "test");
+                StaticTestSelectionConfig.EMPTY, Collections.<String>emptyList(), "test", null);
 
         // then the ledger row is written but the stamp is empty, and only the first publish is pending
         assertEquals(PublishStampResult.Outcome.STAMPED, second.getOutcome());
@@ -328,7 +334,7 @@ class LibraryPublishStamperTest {
         lib.setMappingBaselineCommit("baseline-1");
         dataStore.persistTrackedLibrary(lib);
         stamper.stampPublish(dataStore, new StubVCSReader("head-2", diffFor(LIB_FILE_KEY)),
-                LIB, "1.0.1-SNAPSHOT", null, StaticTestSelectionConfig.EMPTY, Collections.<String>emptyList(), "test");
+                LIB, "1.0.1-SNAPSHOT", null, StaticTestSelectionConfig.EMPTY, Collections.<String>emptyList(), "test", null);
 
         // when the second publish's cumulative baseline diff spans both files but only Other.java
         // changed since the previous publish head-2
@@ -337,7 +343,7 @@ class LibraryPublishStamperTest {
         byBase.put("head-2", setOf(diffFor(OTHER_FILE_KEY)));
         PublishStampResult second = stamper.stampPublish(dataStore,
                 new StubVCSReader("head-3", setOf(diffFor(LIB_FILE_KEY), diffFor(OTHER_FILE_KEY)), byBase),
-                LIB, "1.0.2-SNAPSHOT", null, StaticTestSelectionConfig.EMPTY, Collections.<String>emptyList(), "test");
+                LIB, "1.0.2-SNAPSHOT", null, StaticTestSelectionConfig.EMPTY, Collections.<String>emptyList(), "test", null);
 
         // then only Other.java's method is stamped for the second publish
         assertEquals(Collections.singleton(METHOD_OTHER), second.getStampedMethodIds());
@@ -362,7 +368,7 @@ class LibraryPublishStamperTest {
         PublishStampResult result = stamper.stampPublish(dataStore,
                 new StubVCSReader("head-2", Collections.<SourceFileDiffContext>emptySet(), Collections.emptyMap(),
                         changedPathsAt("prev-commit", "libs/widget/src/main/resources/db/V2__add.sql")),
-                LIB, "1.2.0", null, config, Collections.<String>emptyList(), "test");
+                LIB, "1.2.0", null, config, Collections.<String>emptyList(), "test", null);
 
         // then a RUN_ALL forced selection is recorded against the assigned publish sequence
         assertEquals(PublishStampResult.Outcome.STAMPED, result.getOutcome());
@@ -393,7 +399,7 @@ class LibraryPublishStamperTest {
 
         // when
         PublishStampResult result = stamper.stampPublish(dataStore, reader, LIB, "1.2.0", null, config,
-                Collections.<String>emptyList(), "test");
+                Collections.<String>emptyList(), "test", null);
 
         // then
         assertEquals(1, result.getForcedSelections().size());
@@ -421,11 +427,246 @@ class LibraryPublishStamperTest {
 
         // when
         PublishStampResult result = stamper.stampPublish(dataStore, reader, LIB, "1.2.0", null, config,
-                Collections.<String>emptyList(), "test");
+                Collections.<String>emptyList(), "test", null);
 
         // then
         assertEquals(PublishStampResult.Outcome.STAMPED, result.getOutcome());
         assertTrue(result.getForcedSelections().isEmpty());
+    }
+
+    /**
+     * A release branched with only its version changed records no forced selection: the rules see
+     * the files that differ from the baseline build's tree (here the POM, compared with the baseline
+     * tree's POM, so its version bump is inert), not every file the release branch was created with.
+     */
+    @Test
+    void versionOnlyReleaseFromARelocatedTreeRecordsNoForcedSelection() {
+        // given
+        StubVCSReader reader = releaseFromRelocatedTree(changedPathsAt("c140", REL_POM, REL_SQL_V1))
+                .relocating(Collections.singleton(REL_POM), Collections.singletonMap(REL_POM,
+                        new FileContentPair(libraryPom("1.4.0", "org.lib", "lib", "2.0"),
+                                libraryPom("1.4.1", "org.lib", "lib", "2.0"))));
+
+        // when
+        PublishStampResult result = stamper.stampPublish(dataStore, reader, LIB, "1.4.1", null, sqlAndPomRules(),
+                Collections.<String>emptyList(), "test", "/ws/rel/billing-core");
+
+        // then
+        assertTrue(result.getForcedSelections().isEmpty());
+        assertEquals(Collections.singletonList(BASE_TREE + "@c140->" + CURRENT_TREE),
+                reader.getRequestedRelocations());
+    }
+
+    /**
+     * Changes under the library's other trees are not this release's: the baseline build's tree,
+     * a release published after the baseline that the consumer skipped, and the development line
+     * are all named to the reader so their range paths are left out. A row without a module root
+     * names nothing.
+     */
+    @Test
+    void otherPublishedTreesOfTheLibraryAreLeftOutOfTheReleaseWindow() {
+        // given
+        StubVCSReader reader = releaseFromRelocatedTree(changedPathsAt("c140", REL_POM))
+                .relocating(Collections.<String>emptySet(), Collections.<String, FileContentPair>emptyMap());
+        publishFrom("1.4.0.1", "c1401", 2L, "//libs/billing/releases/1.4.0.1/billing-core");
+        publishFrom("1.5.0-SNAPSHOT", "c145", 3L, "//libs/billing/main/billing-core");
+        publishFrom("1.3.9", "c139", 4L, null);
+
+        // when
+        PublishStampResult result = stamper.stampPublish(dataStore, reader, LIB, "1.4.1", null, sqlAndPomRules(),
+                Collections.<String>emptyList(), "test", "/ws/rel/billing-core");
+
+        // then
+        assertTrue(result.getForcedSelections().isEmpty());
+        assertEquals(Collections.singletonList(new HashSet<>(Arrays.asList(BASE_TREE,
+                        "//libs/billing/releases/1.4.0.1", "//libs/billing/main"))),
+                reader.getRequestedOtherTrees());
+    }
+
+    /**
+     * A SQL file edited on the release differs from the baseline tree, so the SQL rule fires.
+     */
+    @Test
+    void sqlEditedOnARelocatedReleaseFiresTheSqlRule() {
+        // given
+        StubVCSReader reader = releaseFromRelocatedTree(changedPathsAt("c140", REL_POM, REL_SQL_V1, REL_SQL_V2))
+                .relocating(Collections.singleton(REL_SQL_V2), Collections.<String, FileContentPair>emptyMap());
+
+        // when
+        PublishStampResult result = stamper.stampPublish(dataStore, reader, LIB, "1.4.1", null, sqlAndPomRules(),
+                Collections.<String>emptyList(), "test", "/ws/rel/billing-core");
+
+        // then
+        assertEquals(Collections.singletonList("sql-run-all"), ruleNames(result));
+    }
+
+    /**
+     * A functional POM change on the release - a dependency bumped - fires the POM rule, with the
+     * "before" side read from the baseline tree.
+     */
+    @Test
+    void functionalPomChangeOnARelocatedReleaseFiresThePomRule() {
+        // given
+        StubVCSReader reader = releaseFromRelocatedTree(changedPathsAt("c140", REL_POM, REL_SQL_V1))
+                .relocating(Collections.singleton(REL_POM), Collections.singletonMap(REL_POM,
+                        new FileContentPair(libraryPom("1.4.0", "org.lib", "lib", "2.0"),
+                                libraryPom("1.4.1", "org.lib", "lib", "2.1"))));
+
+        // when
+        PublishStampResult result = stamper.stampPublish(dataStore, reader, LIB, "1.4.1", null, sqlAndPomRules(),
+                Collections.<String>emptyList(), "test", "/ws/rel/billing-core");
+
+        // then
+        assertEquals(Collections.singletonList("pom-changes"), ruleNames(result));
+    }
+
+    /**
+     * When the trees cannot be compared the rules see the commit range, as before: every branched
+     * file counts as changed and the SQL rule fires.
+     */
+    @Test
+    void uncomparableTreesFallBackToTheCommitRange() {
+        // given
+        StubVCSReader reader = releaseFromRelocatedTree(changedPathsAt("c140", REL_SQL_V1))
+                .relocating(null, null);
+
+        // when
+        PublishStampResult result = stamper.stampPublish(dataStore, reader, LIB, "1.4.1", null, sqlAndPomRules(),
+                Collections.<String>emptyList(), "test", "/ws/rel/billing-core");
+
+        // then
+        assertEquals(Collections.singletonList("sql-run-all"), ruleNames(result));
+    }
+
+    /**
+     * A baseline build recorded before module roots were has no tree to relocate from: the rules
+     * see the commit range, as before.
+     */
+    @Test
+    void baselineBuildWithoutAModuleRootUsesTheCommitRange() {
+        // given
+        TrackedLibrary lib = new TrackedLibrary(LIB, "/projects/lib", LIB_SRC_DIR);
+        lib.setMappingBaselineCommit("c140");
+        dataStore.persistTrackedLibrary(lib);
+        persistPublishOnLine("1.4.0", "c140", BASE_TREE + "/billing-core/src/main/java");
+        StubVCSReader reader = new StubVCSReader("c141", Collections.<SourceFileDiffContext>emptySet(),
+                Collections.emptyMap(), changedPathsAt("c140", REL_SQL_V1))
+                .onLine(CURRENT_TREE + "/billing-core/src/main/java")
+                .atModuleLocation(CURRENT_TREE + "/billing-core")
+                .relocating(Collections.<String>emptySet(), Collections.<String, FileContentPair>emptyMap());
+
+        // when
+        PublishStampResult result = stamper.stampPublish(dataStore, reader, LIB, "1.4.1", null, sqlAndPomRules(),
+                Collections.<String>emptyList(), "test", "/ws/rel/billing-core");
+
+        // then
+        assertEquals(Collections.singletonList("sql-run-all"), ruleNames(result));
+        assertTrue(reader.getRequestedRelocations().isEmpty());
+    }
+
+    /**
+     * A later publish on the release line measures from its previous publish on the same line, in
+     * the same tree, so nothing is relocated.
+     */
+    @Test
+    void laterPublishOnTheReleaseLineIsNotRelocated() {
+        // given
+        StubVCSReader reader = releaseFromRelocatedTree(changedPathsAt("c141", REL_SQL_V2))
+                .relocating(Collections.<String>emptySet(), Collections.<String, FileContentPair>emptyMap());
+        LibraryPublish earlier = new LibraryPublish(LIB, "1.4.1", null, "c141", 1L);
+        earlier.setSourceLine(CURRENT_TREE + "/billing-core/src/main/java");
+        earlier.setModuleRoot(CURRENT_TREE + "/billing-core");
+        dataStore.persistLibraryPublish(earlier, Collections.<Integer>emptySet(),
+                Collections.<PendingLibraryForcedSelection>emptyList());
+
+        // when
+        PublishStampResult result = stamper.stampPublish(dataStore, reader, LIB, "1.4.2", null, sqlAndPomRules(),
+                Collections.<String>emptyList(), "test", "/ws/rel/billing-core");
+
+        // then
+        assertEquals(Collections.singletonList("sql-run-all"), ruleNames(result));
+        assertTrue(reader.getRequestedRelocations().isEmpty());
+    }
+
+    /**
+     * The publishing module's location is recorded on the ledger row.
+     */
+    @Test
+    void publishRecordsItsModuleRoot() {
+        // given
+        StubVCSReader reader = releaseFromRelocatedTree(changedPathsAt("c140"));
+
+        // when
+        stamper.stampPublish(dataStore, reader, LIB, "1.4.1", null, StaticTestSelectionConfig.EMPTY,
+                Collections.<String>emptyList(), "test", "/ws/rel/billing-core");
+
+        // then
+        assertEquals(CURRENT_TREE + "/billing-core", dataStore.readLibraryPublishes(LIB).get(1).getModuleRoot());
+    }
+
+    /**
+     * Set up a consumer whose baseline build is release 1.4.0, published from its own release
+     * branch with a recorded module root, and a reader publishing release 1.4.1 from the next
+     * release branch.
+     *
+     * @param changedPathsByBase the commit-range listing per base commit
+     * @return the reader, on the 1.4.1 line and module location
+     */
+    private StubVCSReader releaseFromRelocatedTree(Map<String, Set<String>> changedPathsByBase) {
+        TrackedLibrary lib = new TrackedLibrary(LIB, "/projects/lib", LIB_SRC_DIR);
+        lib.setMappingBaselineCommit("c140");
+        dataStore.persistTrackedLibrary(lib);
+        LibraryPublish baseline = new LibraryPublish(LIB, "1.4.0", null, "c140", 1L);
+        baseline.setSourceLine(BASE_TREE + "/billing-core/src/main/java");
+        baseline.setModuleRoot(BASE_TREE + "/billing-core");
+        dataStore.persistLibraryPublish(baseline, Collections.<Integer>emptySet(),
+                Collections.<PendingLibraryForcedSelection>emptyList());
+        return new StubVCSReader("c141", Collections.<SourceFileDiffContext>emptySet(), Collections.emptyMap(),
+                changedPathsByBase)
+                .onLine(CURRENT_TREE + "/billing-core/src/main/java")
+                .atModuleLocation(CURRENT_TREE + "/billing-core");
+    }
+
+    /**
+     * Record a publish of the library from another tree on the ledger.
+     *
+     * @param version the published version
+     * @param commit the commit it was published at
+     * @param seq its ledger sequence
+     * @param moduleRoot its module root, or null when not recorded
+     */
+    private void publishFrom(String version, String commit, long seq, String moduleRoot) {
+        LibraryPublish row = new LibraryPublish(LIB, version, null, commit, seq);
+        row.setSourceLine(moduleRoot != null ? moduleRoot + "/src/main/java" : null);
+        row.setModuleRoot(moduleRoot);
+        dataStore.persistLibraryPublish(row, Collections.<Integer>emptySet(),
+                Collections.<PendingLibraryForcedSelection>emptyList());
+    }
+
+    /**
+     * A SQL RUN_ALL rule and a functional-POM RUN_ALL rule.
+     *
+     * @return the static config holding both rules
+     */
+    private static StaticTestSelectionConfig sqlAndPomRules() {
+        return new StaticTestSelectionConfig(Arrays.asList(
+                new StaticTestSelectionRule("sql-run-all", "\\.sql$", StaticTestSelectionRuleMode.RUN_ALL, null, null),
+                new StaticTestSelectionRule("pom-changes", null, StaticTestSelectionRuleMode.RUN_ALL, null,
+                        EnumSet.of(PomChangeCategory.FUNCTIONAL))), null);
+    }
+
+    /**
+     * The names of the rules a publish recorded forced selections for.
+     *
+     * @param result the publish result
+     * @return the rule names, in order
+     */
+    private static List<String> ruleNames(PublishStampResult result) {
+        List<String> names = new ArrayList<>();
+        for (PendingLibraryForcedSelection selection : result.getForcedSelections()) {
+            names.add(selection.getRuleName());
+        }
+        return names;
     }
 
     /**
@@ -460,7 +701,7 @@ class LibraryPublishStamperTest {
         PublishStampResult result = stamper.stampPublish(dataStore,
                 new StubVCSReader("head-2", Collections.<SourceFileDiffContext>emptySet(), Collections.emptyMap(),
                         changedPathsAt("prev-commit", "libs/widget/src/main/java/Foo.java")),
-                LIB, "1.2.0", null, config, Collections.<String>emptyList(), "test");
+                LIB, "1.2.0", null, config, Collections.<String>emptyList(), "test", null);
 
         // then no forced selection is recorded
         assertTrue(result.getForcedSelections().isEmpty());
@@ -486,14 +727,14 @@ class LibraryPublishStamperTest {
         PublishStampResult first = stamper.stampPublish(dataStore,
                 new StubVCSReader("head-2", Collections.<SourceFileDiffContext>emptySet(), Collections.emptyMap(),
                         changedPathsAt("prev-commit", "libs/widget/src/main/resources/db/V2__add.sql")),
-                LIB, "1.2.0", null, config, Collections.<String>emptyList(), "test");
+                LIB, "1.2.0", null, config, Collections.<String>emptyList(), "test", null);
 
         // and publish B's diff since "head-2" (publish A's commit, now the previous publish) has no
         // matching file
         PublishStampResult second = stamper.stampPublish(dataStore,
                 new StubVCSReader("head-3", Collections.<SourceFileDiffContext>emptySet(), Collections.emptyMap(),
                         changedPathsAt("head-2", "libs/widget/src/main/java/Foo.java")),
-                LIB, "1.3.0", null, config, Collections.<String>emptyList(), "test");
+                LIB, "1.3.0", null, config, Collections.<String>emptyList(), "test", null);
 
         // then publish A recorded the forced selection and publish B recorded none
         assertEquals(1, first.getForcedSelections().size());
@@ -519,7 +760,7 @@ class LibraryPublishStamperTest {
         PublishStampResult result = stamper.stampPublish(dataStore,
                 new StubVCSReader("head-2", Collections.<SourceFileDiffContext>emptySet(), Collections.emptyMap(),
                         changedPathsAt("prev-commit", "libs/gadget/src/main/resources/db/V2.sql")),
-                LIB, "1.2.0", null, config, Collections.<String>emptyList(), "test");
+                LIB, "1.2.0", null, config, Collections.<String>emptyList(), "test", null);
 
         // then a forced selection is recorded - the rule fired on the repo-wide match
         assertEquals(1, result.getForcedSelections().size());
@@ -540,7 +781,7 @@ class LibraryPublishStamperTest {
 
     /**
      * Build and persist a tracked library with a mapping baseline and one previous publish ledger
-     * row, for tests exercising the since-previous-publish forced-selection scope: the previous
+     * row on the line the stub reader reports for these tests ({@code "test"}), for tests exercising the since-previous-publish forced-selection scope: the previous
      * publish commit is what {@link LibraryPublishStamper} diffs {@code getChangedFilePaths} from.
      *
      * @param sourceDir the library's absolute source dir, used as both project dir and source dirs CSV.
@@ -553,8 +794,7 @@ class LibraryPublishStamperTest {
         TrackedLibrary lib = new TrackedLibrary(LIB, sourceDir, sourceDir);
         lib.setMappingBaselineCommit(baselineCommit);
         dataStore.persistTrackedLibrary(lib);
-        dataStore.persistLibraryPublish(new LibraryPublish(LIB, "1.1.0", "h", previousPublishCommit, 1L),
-                Collections.<Integer>emptySet(), Collections.<PendingLibraryForcedSelection>emptyList());
+        persistPublishOnLine("1.1.0", previousPublishCommit, "test");
         return lib;
     }
 
@@ -621,7 +861,7 @@ class LibraryPublishStamperTest {
 
         // when a publish from line A is stamped
         stamper.stampPublish(dataStore, new StubVCSReader("head-2", diffFor(LIB_FILE_KEY)).onLine("lineA"),
-                LIB, "1.0.1", null, StaticTestSelectionConfig.EMPTY, Collections.<String>emptyList(), "test");
+                LIB, "1.0.1", null, StaticTestSelectionConfig.EMPTY, Collections.<String>emptyList(), "test", null);
 
         // then the ledger row carries line A
         assertEquals("lineA", dataStore.readLibraryPublishes(LIB).get(0).getSourceLine());
@@ -640,7 +880,7 @@ class LibraryPublishStamperTest {
 
         // when a reader with no line of its own stamps a publish from a workspace on "main"
         stamper.stampPublish(dataStore, new StubVCSReader("head-2", diffFor(LIB_FILE_KEY)),
-                LIB, "1.0.1", null, StaticTestSelectionConfig.EMPTY, Collections.<String>emptyList(), "main");
+                LIB, "1.0.1", null, StaticTestSelectionConfig.EMPTY, Collections.<String>emptyList(), "main", null);
 
         // then the ledger row carries the publishing branch
         assertEquals("main", dataStore.readLibraryPublishes(LIB).get(0).getSourceLine());
@@ -663,7 +903,7 @@ class LibraryPublishStamperTest {
         // when a publish from line B with a change to a tracked file is stamped
         PublishStampResult result = stamper.stampPublish(dataStore,
                 new StubVCSReader("head-2", diffFor(LIB_FILE_KEY)).onLine("lineB"),
-                LIB, "2.0", null, StaticTestSelectionConfig.EMPTY, Collections.<String>emptyList(), "test");
+                LIB, "2.0", null, StaticTestSelectionConfig.EMPTY, Collections.<String>emptyList(), "test", null);
 
         // then the ledger row carries line B and the stamp is pending
         assertEquals(PublishStampResult.Outcome.STAMPED, result.getOutcome());
@@ -687,7 +927,7 @@ class LibraryPublishStamperTest {
         // when a publish from line B is stamped
         PublishStampResult result = stamper.stampPublish(dataStore,
                 new StubVCSReader("head-2", diffFor(LIB_FILE_KEY)).onLine("lineB"),
-                LIB, "2.0", null, StaticTestSelectionConfig.EMPTY, Collections.<String>emptyList(), "test");
+                LIB, "2.0", null, StaticTestSelectionConfig.EMPTY, Collections.<String>emptyList(), "test", null);
 
         // then the impacted method is stamped
         assertEquals(PublishStampResult.Outcome.STAMPED, result.getOutcome());
@@ -715,10 +955,202 @@ class LibraryPublishStamperTest {
         // when line A publishes again
         PublishStampResult result = stamper.stampPublish(dataStore,
                 new StubVCSReader("head-3", Collections.<SourceFileDiffContext>emptySet(), diffsByBase).onLine("lineA"),
-                LIB, "1.1", null, StaticTestSelectionConfig.EMPTY, Collections.<String>emptyList(), "test");
+                LIB, "1.1", null, StaticTestSelectionConfig.EMPTY, Collections.<String>emptyList(), "test", null);
 
         // then the method changed since line A's previous publish is stamped
         assertEquals(Collections.singleton(METHOD_LIB), result.getStampedMethodIds());
+    }
+
+    /**
+     * A baseline build published from another line - the previous release's own release branch -
+     * is diffed against this publish by location. The commit diff sees nothing it can use (on
+     * Perforce every file on a new release branch reads as added), so only the location diff
+     * finds the changed method.
+     */
+    @Test
+    void baselineBuildFromAnotherLineIsDiffedByLocation() {
+        // given
+        TrackedLibrary lib = new TrackedLibrary(LIB, "/projects/lib", LIB_SRC_DIR);
+        lib.setMappingBaselineCommit("c140");
+        dataStore.persistTrackedLibrary(lib);
+        persistPublishOnLine("1.4.0", "c140", "//libA/releases/1.4.0/src");
+        StubVCSReader reader = new StubVCSReader("c141", Collections.<SourceFileDiffContext>emptySet(),
+                Collections.<String, Set<SourceFileDiffContext>>emptyMap())
+                .onLine("//libA/releases/1.4.1/src")
+                .fromLine("//libA/releases/1.4.0/src", Collections.singleton(diffFor(LIB_FILE_KEY)));
+
+        // when
+        PublishStampResult result = stamper.stampPublish(dataStore, reader, LIB, "1.4.1", null,
+                StaticTestSelectionConfig.EMPTY, Collections.<String>emptyList(), "test", null);
+
+        // then
+        assertEquals(Collections.singletonList("//libA/releases/1.4.0/src@c140"), reader.getRequestedBaseLines());
+        assertEquals(Collections.singleton(METHOD_LIB), result.getStampedMethodIds());
+        assertEquals("c140", dataStore.readLibraryPublishes(LIB).get(1).getStampBaselineCommit());
+    }
+
+    /**
+     * A baseline build on the publishing line is diffed from its commit, as before.
+     */
+    @Test
+    void baselineBuildOnThePublishingLineIsDiffedFromItsCommit() {
+        // given
+        TrackedLibrary lib = new TrackedLibrary(LIB, "/projects/lib", LIB_SRC_DIR);
+        lib.setMappingBaselineCommit("c1");
+        dataStore.persistTrackedLibrary(lib);
+        persistPublishOnLine("1.0", "c1", "lineA");
+        StubVCSReader reader = new StubVCSReader("c2", diffFor(LIB_FILE_KEY)).onLine("lineA");
+
+        // when
+        PublishStampResult result = stamper.stampPublish(dataStore, reader, LIB, "1.1", null,
+                StaticTestSelectionConfig.EMPTY, Collections.<String>emptyList(), "test", null);
+
+        // then
+        assertTrue(reader.getRequestedBaseLines().isEmpty());
+        assertEquals(Collections.singleton(METHOD_LIB), result.getStampedMethodIds());
+        assertEquals("c1", dataStore.readLibraryPublishes(LIB).get(1).getStampBaselineCommit());
+    }
+
+    /**
+     * When two builds were published at the baseline commit, the one on the publishing line names
+     * where the baseline's source lived, so no location diff is needed.
+     */
+    @Test
+    void baselineBuildOnThePublishingLineIsPreferredAtASharedCommit() {
+        // given
+        TrackedLibrary lib = new TrackedLibrary(LIB, "/projects/lib", LIB_SRC_DIR);
+        lib.setMappingBaselineCommit("c1");
+        dataStore.persistTrackedLibrary(lib);
+        persistPublishOnLine("1.0", "c1", "lineA");
+        persistPublishOnLine("2.0", "c1", "lineB");
+        StubVCSReader reader = new StubVCSReader("c2", diffFor(LIB_FILE_KEY)).onLine("lineA");
+
+        // when
+        stamper.stampPublish(dataStore, reader, LIB, "1.1", null,
+                StaticTestSelectionConfig.EMPTY, Collections.<String>emptyList(), "test", null);
+
+        // then
+        assertTrue(reader.getRequestedBaseLines().isEmpty());
+    }
+
+    /**
+     * A baseline with no build published at its commit (taken from a consumer's sealed commit)
+     * says nothing about where its source lived, so the diff runs from the commit.
+     */
+    @Test
+    void baselineWithNoPublishedBuildIsDiffedFromItsCommit() {
+        // given
+        TrackedLibrary lib = new TrackedLibrary(LIB, "/projects/lib", LIB_SRC_DIR);
+        lib.setMappingBaselineCommit("sealed-1");
+        dataStore.persistTrackedLibrary(lib);
+        StubVCSReader reader = new StubVCSReader("c2", diffFor(LIB_FILE_KEY)).onLine("lineA");
+
+        // when
+        PublishStampResult result = stamper.stampPublish(dataStore, reader, LIB, "1.1", null,
+                StaticTestSelectionConfig.EMPTY, Collections.<String>emptyList(), "test", null);
+
+        // then
+        assertTrue(reader.getRequestedBaseLines().isEmpty());
+        assertEquals(Collections.singleton(METHOD_LIB), result.getStampedMethodIds());
+        assertNull(dataStore.readLibraryPublishes(LIB).get(0).getStampBaselineCommit());
+    }
+
+    /**
+     * When the reader cannot pair the baseline build's location with the current one, the diff
+     * falls back to the commit diff.
+     */
+    @Test
+    void unpairableLocationsFallBackToTheCommitDiff() {
+        // given
+        TrackedLibrary lib = new TrackedLibrary(LIB, "/projects/lib", LIB_SRC_DIR);
+        lib.setMappingBaselineCommit("c140");
+        dataStore.persistTrackedLibrary(lib);
+        persistPublishOnLine("1.4.0", "c140", "//libA/releases/1.4.0/src");
+        StubVCSReader reader = new StubVCSReader("c141", diffFor(LIB_FILE_KEY))
+                .onLine("//libA/releases/1.4.1/src")
+                .fromLine("//libA/releases/1.4.0/src", null);
+
+        // when
+        PublishStampResult result = stamper.stampPublish(dataStore, reader, LIB, "1.4.1", null,
+                StaticTestSelectionConfig.EMPTY, Collections.<String>emptyList(), "test", null);
+
+        // then
+        assertEquals(1, reader.getRequestedBaseLines().size());
+        assertEquals(Collections.singleton(METHOD_LIB), result.getStampedMethodIds());
+        assertNull(dataStore.readLibraryPublishes(LIB).get(1).getStampBaselineCommit());
+    }
+
+    /**
+     * A release whose source matches the baseline build's records an empty stamp that is still
+     * complete: the consumer can take it on a line switch and select nothing.
+     */
+    @Test
+    void identicalReleaseRecordsACompleteEmptyStamp() {
+        // given
+        TrackedLibrary lib = new TrackedLibrary(LIB, "/projects/lib", LIB_SRC_DIR);
+        lib.setMappingBaselineCommit("c140");
+        dataStore.persistTrackedLibrary(lib);
+        persistPublishOnLine("1.4.0", "c140", "//libA/releases/1.4.0/src");
+        StubVCSReader reader = new StubVCSReader("c141", diffFor(LIB_FILE_KEY))
+                .onLine("//libA/releases/1.4.1/src")
+                .fromLine("//libA/releases/1.4.0/src", Collections.<SourceFileDiffContext>emptySet());
+
+        // when
+        PublishStampResult result = stamper.stampPublish(dataStore, reader, LIB, "1.4.1", null,
+                StaticTestSelectionConfig.EMPTY, Collections.<String>emptyList(), "test", null);
+
+        // then
+        assertTrue(result.getStampedMethodIds().isEmpty());
+        assertTrue(dataStore.readPendingLibraryImpactedMethods(LIB).isEmpty());
+        assertEquals("c140", dataStore.readLibraryPublishes(LIB).get(1).getStampBaselineCommit());
+    }
+
+    /**
+     * A ledger row written before source lines were recorded does not count as the previous
+     * publish on a known line: a fresh release line would otherwise always fall back to that row,
+     * trim its stamp against it and never record a complete stamp.
+     */
+    @Test
+    void publishWithNoRecordedLineIsNotThePreviousPublishOnAKnownLine() {
+        // given
+        TrackedLibrary lib = new TrackedLibrary(LIB, "/projects/lib", LIB_SRC_DIR);
+        lib.setMappingBaselineCommit("c140");
+        dataStore.persistTrackedLibrary(lib);
+        persistPublishOnLine("1.0", "c100", null);
+        persistPublishOnLine("1.4.0", "c140", "//libA/releases/1.4.0/src");
+        StubVCSReader reader = new StubVCSReader("c141", diffFor(LIB_FILE_KEY))
+                .onLine("//libA/releases/1.4.1/src")
+                .fromLine("//libA/releases/1.4.0/src", Collections.singleton(diffFor(LIB_FILE_KEY)));
+
+        // when
+        PublishStampResult result = stamper.stampPublish(dataStore, reader, LIB, "1.4.1", null,
+                StaticTestSelectionConfig.EMPTY, Collections.<String>emptyList(), "test", null);
+
+        // then
+        assertEquals(Collections.singleton(METHOD_LIB), result.getStampedMethodIds());
+        assertEquals("c140", dataStore.readLibraryPublishes(LIB).get(2).getStampBaselineCommit());
+    }
+
+    /**
+     * A stamp trimmed by Diff 2 (a previous publish on the line after the baseline) leaves out
+     * changes an earlier stamp carries, so it is not complete against the baseline.
+     */
+    @Test
+    void stampTrimmedSinceAPreviousPublishIsNotComplete() {
+        // given
+        TrackedLibrary lib = new TrackedLibrary(LIB, "/projects/lib", LIB_SRC_DIR);
+        lib.setMappingBaselineCommit("c1");
+        dataStore.persistTrackedLibrary(lib);
+        persistPublishOnLine("1.0", "c1", "lineA");
+        persistPublishOnLine("1.1", "c2", "lineA");
+        StubVCSReader reader = new StubVCSReader("c3", diffFor(LIB_FILE_KEY)).onLine("lineA");
+
+        // when
+        stamper.stampPublish(dataStore, reader, LIB, "1.2", null,
+                StaticTestSelectionConfig.EMPTY, Collections.<String>emptyList(), "test", null);
+
+        // then
+        assertNull(dataStore.readLibraryPublishes(LIB).get(2).getStampBaselineCommit());
     }
 
     /**
@@ -752,6 +1184,13 @@ class LibraryPublishStamperTest {
         private String fileContentsBase;
         private final List<List<String>> requestedSourceDirs = new ArrayList<>();
         private String sourceLine;
+        private final Map<String, Set<SourceFileDiffContext>> diffsByBaseLine = new HashMap<>();
+        private final List<String> requestedBaseLines = new ArrayList<>();
+        private String moduleLocation;
+        private Set<String> relocatedWindow;
+        private Map<String, FileContentPair> relocatedContents;
+        private final List<String> requestedRelocations = new ArrayList<>();
+        private final List<Set<String>> requestedOtherTrees = new ArrayList<>();
 
         StubVCSReader(String headCommit, SourceFileDiffContext... diffs) {
             this(headCommit, new HashSet<>(Arrays.asList(diffs)), Collections.emptyMap(), Collections.emptyMap());
@@ -806,6 +1245,142 @@ class LibraryPublishStamperTest {
         @Override
         public String getSourceLine(List<String> sourceDirs, String workspaceBranch) {
             return sourceLine != null ? sourceLine : workspaceBranch;
+        }
+
+        /**
+         * Answer {@link #getDiffFilesFromLine} for a baseline line with the given diffs; null
+         * stands for locations the reader cannot pair.
+         *
+         * @param baseLine the baseline build's line
+         * @param diffs the diffs to return, or null
+         * @return this stub, for chaining
+         */
+        StubVCSReader fromLine(String baseLine, Set<SourceFileDiffContext> diffs) {
+            diffsByBaseLine.put(baseLine, diffs);
+            return this;
+        }
+
+        /**
+         * Return the diffs configured for the baseline line, recording the line and commit asked
+         * for; a line with nothing configured gets the ordinary diff, as the interface default does.
+         *
+         * @param baseLine the baseline build's line, recorded
+         * @param baseCommit the baseline commit, recorded
+         * @param sourceFilesDirs the source dirs requested
+         * @return the configured diffs, null for unpairable, or the ordinary diff
+         */
+        @Override
+        public Set<SourceFileDiffContext> getDiffFilesFromLine(String baseLine, String baseCommit,
+                                                               List<String> sourceFilesDirs) {
+            requestedBaseLines.add(baseLine + "@" + baseCommit);
+            if (diffsByBaseLine.containsKey(baseLine)) {
+                return diffsByBaseLine.get(baseLine);
+            }
+            return getDiffFiles(baseCommit, sourceFilesDirs, Collections.<String>emptyList(), false);
+        }
+
+        /**
+         * Return each {@link #getDiffFilesFromLine} request as {@code line@commit}, in call order.
+         *
+         * @return the requested baseline lines and commits
+         */
+        List<String> getRequestedBaseLines() {
+            return requestedBaseLines;
+        }
+
+        /**
+         * Report the given location for the publishing module directory.
+         *
+         * @param location the module location, as a depot path
+         * @return this stub
+         */
+        StubVCSReader atModuleLocation(String location) {
+            this.moduleLocation = location;
+            return this;
+        }
+
+        /**
+         * Answer the relocated window and the relocated content loads; null stands for trees the
+         * reader cannot compare or read across.
+         *
+         * @param window the window to return for any relocation
+         * @param contents the content to return per path for any relocation
+         * @return this stub
+         */
+        StubVCSReader relocating(Set<String> window, Map<String, FileContentPair> contents) {
+            this.relocatedWindow = window;
+            this.relocatedContents = contents;
+            return this;
+        }
+
+        /**
+         * The relocations the window was asked for, as {@code baseTree@commit->currentTree}.
+         *
+         * @return the requested relocations, in order
+         */
+        List<String> getRequestedRelocations() {
+            return requestedRelocations;
+        }
+
+        /**
+         * The other trees named on each relocation request, in order.
+         *
+         * @return the other trees per request
+         */
+        List<Set<String>> getRequestedOtherTrees() {
+            return requestedOtherTrees;
+        }
+
+        /**
+         * Return the configured module location.
+         *
+         * @param moduleDir unused
+         * @return the configured location, or null
+         */
+        @Override
+        public String getModuleLocation(String moduleDir) {
+            return moduleLocation;
+        }
+
+        /**
+         * Record the relocation asked for and return the configured window.
+         *
+         * @param rangePaths unused
+         * @param baseLocation the base tree
+         * @param baseCommit the base commit
+         * @param currentLocation the current tree
+         * @param otherLocations the other trees, recorded for {@link #getRequestedOtherTrees}
+         * @return the configured window, or null
+         */
+        @Override
+        public Set<String> relocateChangedFilePaths(Set<String> rangePaths, String baseLocation, String baseCommit,
+                                                    String currentLocation, Set<String> otherLocations) {
+            requestedRelocations.add(baseLocation + "@" + baseCommit + "->" + currentLocation);
+            requestedOtherTrees.add(otherLocations);
+            return relocatedWindow;
+        }
+
+        /**
+         * Return the configured relocated content for each requested path.
+         *
+         * @param paths the requested paths
+         * @param baseLocation unused
+         * @param baseCommit unused
+         * @param currentLocation unused
+         * @return the content per path, or null when no relocated content is configured
+         */
+        @Override
+        public Map<String, FileContentPair> loadFileContentsFromLocation(Set<String> paths, String baseLocation,
+                                                                         String baseCommit, String currentLocation) {
+            if (relocatedContents == null) {
+                return null;
+            }
+            Map<String, FileContentPair> loaded = new HashMap<>();
+            for (String path : paths) {
+                loaded.put(path, relocatedContents.containsKey(path)
+                        ? relocatedContents.get(path) : new FileContentPair(null, null));
+            }
+            return loaded;
         }
 
         @Override public String getBranchName() { return "test"; }

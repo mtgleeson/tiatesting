@@ -7,6 +7,7 @@ import org.tiatesting.core.persistence.BranchSchema;
 import org.tiatesting.core.persistence.JdbcDataStore;
 import org.tiatesting.core.persistence.connection.H2ConnectionProvider;
 import org.tiatesting.core.persistence.dialect.H2Dialect;
+import org.tiatesting.core.staticselection.StaticTestSelectionRuleMode;
 
 import java.io.File;
 import java.io.FileOutputStream;
@@ -493,6 +494,209 @@ class PendingLibraryImpactedMethodsDrainerTest {
         assertEquals(1, result.getDrainedBatchKeys().size());
         assertTrue(result.getDiscardedBatchKeys().isEmpty());
         assertTrue(result.getLineToFollowByLibrary().isEmpty());
+    }
+
+    /**
+     * A consumer still on release 1.4.0 holds the 1.4.1 release's batch rather than discarding it:
+     * that stamp was measured from this schema's baseline, so a later move to 1.4.1 can use it.
+     *
+     * @throws Exception if the resolved jar cannot be written
+     */
+    @Test
+    void consumerOnThePreviousReleaseHoldsTheNextReleasesUsableStamp() throws Exception {
+        // given
+        File jar140 = followingRelease140();
+        publishMeasuredFrom("1.4.1", "H141", "//libA/releases/1.4.1/src", "c141", "c140",
+                new HashSet<>(Arrays.asList(10)));
+
+        // when
+        PendingLibraryImpactedMethodsDrainer.DrainOutcome outcome = drainer.drainPendingMethods(dataStore,
+                configResolving("1.4.0", jar140.getAbsolutePath()), dataStore.getTiaData().getTestSuitesTracked(),
+                false);
+
+        // then
+        LibraryImpactDrainResult result = outcome.getDrainResult();
+        assertTrue(outcome.getTestsToAdd().isEmpty());
+        assertTrue(result.getDiscardedBatchKeys().isEmpty());
+        assertTrue(result.getDrainedBatchKeys().isEmpty());
+        assertTrue(result.getLineSwitchedLibraries().isEmpty());
+    }
+
+    /**
+     * Moving to the next release is a line switch, and its stamp was measured from this schema's
+     * baseline, so only that stamp's suites are selected; other pending batches are discarded and
+     * the new line is followed.
+     *
+     * @throws Exception if the resolved jar cannot be written
+     */
+    @Test
+    void movingToTheNextReleaseSelectsOnlyItsStamp() throws Exception {
+        // given
+        followingRelease140();
+        File jar141 = jarFile("release-1.4.1");
+        publishMeasuredFrom("1.4.1", LibraryJarHasher.computeSha256Hash(jar141), "//libA/releases/1.4.1/src",
+                "c141", "c140", new HashSet<>(Arrays.asList(10)));
+        publishMeasuredFrom("1.4.2", "H142", "//libA/releases/1.4.2/src", "c142", "c140",
+                new HashSet<>(Arrays.asList(20)));
+        Map<String, TestSuiteTracker> tracked = dataStore.getTiaData().getTestSuitesTracked();
+
+        // when
+        PendingLibraryImpactedMethodsDrainer.DrainOutcome outcome = drainer.drainPendingMethods(dataStore,
+                configResolving("1.4.1", jar141.getAbsolutePath()), tracked, false);
+
+        // then
+        LibraryImpactDrainResult result = outcome.getDrainResult();
+        assertEquals(2, tracked.size());
+        assertEquals(Collections.singleton("com.example.TestA"), outcome.getTestsToAdd());
+        assertEquals(2L, result.getDrainedBatchKeys().get(0).getPublishSeq());
+        assertEquals(1, result.getDiscardedBatchKeys().size());
+        assertEquals(3L, result.getDiscardedBatchKeys().get(0).getPublishSeq());
+        assertEquals("//libA/releases/1.4.1/src", result.getLineToFollowByLibrary().get(LIB));
+        assertEquals(Long.valueOf(2L), result.getAppliedSeqByLibrary().get(LIB));
+        assertEquals("c141", result.getHeldBuildCommitByLibrary().get(LIB));
+        assertTrue(result.getLineSwitchedLibraries().contains(LIB));
+    }
+
+    /**
+     * A release whose source matched the baseline build's has a complete but empty stamp, so
+     * moving to it selects nothing.
+     *
+     * @throws Exception if the resolved jar cannot be written
+     */
+    @Test
+    void movingToAReleaseWithACompleteEmptyStampSelectsNothing() throws Exception {
+        // given
+        followingRelease140();
+        File jar141 = jarFile("release-1.4.1");
+        publishMeasuredFrom("1.4.1", LibraryJarHasher.computeSha256Hash(jar141), "//libA/releases/1.4.1/src",
+                "c141", "c140", Collections.<Integer>emptySet());
+
+        // when
+        PendingLibraryImpactedMethodsDrainer.DrainOutcome outcome = drainer.drainPendingMethods(dataStore,
+                configResolving("1.4.1", jar141.getAbsolutePath()), dataStore.getTiaData().getTestSuitesTracked(),
+                true);
+
+        // then
+        assertTrue(outcome.getTestsToAdd().isEmpty());
+        assertTrue(outcome.getDrainResult().getLineSwitchedLibraries().contains(LIB));
+    }
+
+    /**
+     * A stamp measured from another baseline than this schema's describes a different starting
+     * point, so the switch selects every suite and the batch is discarded.
+     *
+     * @throws Exception if the resolved jar cannot be written
+     */
+    @Test
+    void stampMeasuredFromAnotherBaselineSelectsEverySuite() throws Exception {
+        // given
+        followingRelease140();
+        File jar141 = jarFile("release-1.4.1");
+        publishMeasuredFrom("1.4.1", LibraryJarHasher.computeSha256Hash(jar141), "//libA/releases/1.4.1/src",
+                "c141", "c139", new HashSet<>(Arrays.asList(10)));
+        Map<String, TestSuiteTracker> tracked = dataStore.getTiaData().getTestSuitesTracked();
+
+        // when
+        PendingLibraryImpactedMethodsDrainer.DrainOutcome outcome = drainer.drainPendingMethods(dataStore,
+                configResolving("1.4.1", jar141.getAbsolutePath()), tracked, false);
+
+        // then
+        assertEquals(tracked.keySet(), outcome.getTestsToAdd());
+        assertEquals(1, outcome.getDrainResult().getDiscardedBatchKeys().size());
+        assertTrue(outcome.getDrainResult().getDrainedBatchKeys().isEmpty());
+    }
+
+    /**
+     * A consumer still on 1.4.0 discards another line's batch whose stamp was measured from an
+     * older baseline: it can never be used here.
+     *
+     * @throws Exception if the resolved jar cannot be written
+     */
+    @Test
+    void otherLineBatchMeasuredFromAnOlderBaselineIsDiscarded() throws Exception {
+        // given
+        File jar140 = followingRelease140();
+        publishMeasuredFrom("1.4.1", "H141", "//libA/releases/1.4.1/src", "c141", "c139",
+                new HashSet<>(Arrays.asList(10)));
+
+        // when
+        LibraryImpactDrainResult result = drainer.drainPendingMethods(dataStore,
+                configResolving("1.4.0", jar140.getAbsolutePath()), dataStore.getTiaData().getTestSuitesTracked(),
+                false).getDrainResult();
+
+        // then
+        assertEquals(1, result.getDiscardedBatchKeys().size());
+        assertEquals(2L, result.getDiscardedBatchKeys().get(0).getPublishSeq());
+    }
+
+    /**
+     * On a precise switch the resolved build's own forced selections are applied too, and other
+     * builds' are discarded.
+     *
+     * @throws Exception if the resolved jar cannot be written
+     */
+    @Test
+    void preciseSwitchAppliesTheResolvedBuildsForcedSelections() throws Exception {
+        // given
+        followingRelease140();
+        File jar141 = jarFile("release-1.4.1");
+        LibraryPublish release141 = new LibraryPublish(LIB, "1.4.1", LibraryJarHasher.computeSha256Hash(jar141),
+                "c141", System.currentTimeMillis());
+        release141.setSourceLine("//libA/releases/1.4.1/src");
+        release141.setStampBaselineCommit("c140");
+        dataStore.persistLibraryPublish(release141, Collections.<Integer>emptySet(), Collections.singletonList(
+                new PendingLibraryForcedSelection(LIB, "1.4.1", 0L, "it-suites",
+                        StaticTestSelectionRuleMode.SUITE_NAMES, Collections.singletonList(".*TestB"))));
+        Map<String, TestSuiteTracker> tracked = dataStore.getTiaData().getTestSuitesTracked();
+
+        // when
+        PendingLibraryImpactedMethodsDrainer.DrainOutcome outcome = drainer.drainPendingMethods(dataStore,
+                configResolving("1.4.1", jar141.getAbsolutePath()), tracked, false);
+
+        // then
+        assertEquals(Collections.singleton("com.example.TestB"), outcome.getTestsToAdd());
+        assertEquals(2L, outcome.getDrainResult().getDrainedForcedBatchKeys().get(0).getPublishSeq());
+    }
+
+    /**
+     * Track the library on release 1.4.0 (seq 1): following its release branch, baseline at its
+     * publish commit, applied at its sequence; TestA covers method 10 and TestB method 20.
+     *
+     * @return the 1.4.0 jar, to resolve as the held build
+     * @throws Exception if the jar cannot be written
+     */
+    private File followingRelease140() throws Exception {
+        TrackedLibrary lib = new TrackedLibrary(LIB, "/projects/lib", null);
+        lib.setFollowedLine("//libA/releases/1.4.0/src");
+        lib.setMappingBaselineCommit("c140");
+        lib.setLastAppliedSeq(1L);
+        dataStore.persistTrackedLibrary(lib);
+        setupTestMappingWithMethods(10, 20);
+        File jar140 = jarFile("release-1.4.0");
+        LibraryPublish release140 = new LibraryPublish(LIB, "1.4.0", LibraryJarHasher.computeSha256Hash(jar140),
+                "c140", System.currentTimeMillis());
+        release140.setSourceLine("//libA/releases/1.4.0/src");
+        dataStore.persistLibraryPublish(release140, Collections.<Integer>emptySet(),
+                Collections.<PendingLibraryForcedSelection>emptyList());
+        return jar140;
+    }
+
+    /**
+     * Persist a release on its own line whose stamp is complete against a baseline.
+     *
+     * @param version the published version
+     * @param jarHash the jar hash
+     * @param line the release branch line
+     * @param commit the publish commit
+     * @param stampBaseline the baseline the stamp was measured from
+     * @param methodIds the stamped method ids
+     */
+    private void publishMeasuredFrom(String version, String jarHash, String line, String commit,
+                                     String stampBaseline, Set<Integer> methodIds) {
+        LibraryPublish publish = new LibraryPublish(LIB, version, jarHash, commit, System.currentTimeMillis());
+        publish.setSourceLine(line);
+        publish.setStampBaselineCommit(stampBaseline);
+        dataStore.persistLibraryPublish(publish, methodIds, Collections.<PendingLibraryForcedSelection>emptyList());
     }
 
     /**

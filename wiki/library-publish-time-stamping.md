@@ -116,7 +116,11 @@ the jar it holds. So the line is applied at the drain. At any run that resolves 
 
 - pending batches on the resolved build's line at or below its sequence drain as usual;
 - pending batches from other lines are **discarded**: deleted at the seal without selecting a
-  test. The jar the consumer holds does not contain those changes.
+  test. The jar the consumer holds does not contain those changes. The exception is a batch whose
+  stamp is complete against the consumer's current mapping baseline (see "Precise line switch"
+  below): it is **held**, because the consumer may still move to that build and then that stamp is
+  its whole selection. Once the baseline moves, the stamp no longer applies and the batch is
+  discarded at the next run that resolves the library.
 
 The first such run also establishes the followed line. A consumer of a library with several active
 lines therefore pays one library resolution on the run after each other-line publish, and selects
@@ -124,14 +128,17 @@ nothing for it.
 
 **Per-line previous publish.** Diff 2's "since the previous publish" is measured from the
 previous publish on the publishing line. Measuring from another line's publish would filter out
-this line's own earlier edits.
+this line's own earlier edits. Rows written before lines were recorded are skipped as well. Every
+new line (each versioned release branch) would otherwise be measured from the newest such row, and
+its stamp would never count as complete for a precise line switch. Skipping one can only add to
+a stamp or to the forced-selection window, never remove from it.
 
 **Ambiguous matches.** When several ledger rows match the resolved jar's hash or release version
 (two lines can publish the same version), a row on the followed line is preferred, then the
 highest sequence.
 
 **Line switch.** A consumer that follows a line and resolves a build from another - an app moving
-from the hotfix line to the next major - has switched line. The run **selects every tracked
+from the hotfix line to the next major - has switched line. Unless the switch is precise (below), the run **selects every tracked
 suite**: the mapping does not record which methods belong to the library, and a diff across lines
 cannot be matched to the mapping's line numbers, so no narrower selection exists. A warning names
 both lines. At the seal:
@@ -144,6 +151,38 @@ both lines. At the seal:
 The downgrade guard is skipped on a switch: sequences on different lines do not order each other,
 so a lower sequence on the new line is not an older build. From the next publish on, the new
 line's stamps drain precisely and the old line's are discarded.
+
+**Precise line switch.** A switch need not run everything when the new build's own stamp already
+says exactly what changed. A publish records on its ledger row, in each schema, the mapping
+baseline its stamp is **complete** against (`stamp_baseline_commit`) when:
+
+- the baseline build's ledger row names where its source lived, so Diff 1 ran from that location
+  (the same line, or another line compared by location - see
+  [Two diffs](#two-diffs-identify-then-filter)), and
+- Diff 2 trimmed nothing (there was no earlier publish on the line since the baseline).
+
+Such a stamp lists every tracked method that differs between the jar the mapping was covered
+against and this build. On a switch to a build whose stamp is complete against the schema's
+**current** baseline, the run selects only that stamp's suites and that build's forced selections,
+logged at INFO. Otherwise it selects every suite, with the warning above. Every other pending
+batch for the library is discarded either way, and the seal moves the line, sequence and baseline
+as for any switch.
+
+This is what keeps per-version release branches selective. Every release is its own line, but
+each release's stamp is measured from the consumer's baseline build (the previous release it
+holds), so adopting the next release selects only the methods that changed. It also makes an
+ordinary move between, say, a `1.x` and a `2.x` line precise when the target build's stamp
+qualifies.
+
+When a pending batch is deleted - drained, discarded, or removed by a switch - its publish's
+recorded baseline is cleared with it. A stamp with no rows reads as empty, so only a publish
+whose stamp rows are still there can be trusted to mean "nothing changed". Rows written before
+the column existed have no recorded baseline and keep switching to every suite.
+
+Known limitation: a consumer that falls several releases behind and adopts them one at a time gets
+a precise first step, then a full run at the next. The later release's stamp was measured from the
+older baseline, and the first step moved the baseline on. Adopting the latest release directly is
+precise.
 
 A switch is noticed when the drain identifies the held build, which it does when the library has a
 pending stamp or the run is a forced all-tests run (the no-pending fast path resolves nothing, to
@@ -320,8 +359,8 @@ For a publish on source line L:
    commit, line L), so any build stays recognisable to any consumer.
 3. **Stamp everywhere.** Every discovered schema also receives the method stamp and
    forced-selection batches, whichever line it follows. A schema following another line discards
-   them at its next drain, or switches line if its consumer has moved to L. See
-   [Source lines](#source-lines).
+   them at its next drain (or holds them, when the stamp was measured from its own baseline), or
+   switches line if its consumer has moved to L. See [Source lines](#source-lines).
 4. **Previous publish is per line, per schema.** Each schema runs its own baseline diff and its own
    "since the previous publish on L" filter, since baselines and sequences are per schema.
 
@@ -331,6 +370,7 @@ The two layouts this serves:
 |---|---|---|
 | Shared library stream | One stream; consumers on `mainline` and `future-development` both take its jars (the release job may build through a virtual stream) | One line. Both consumer schemas record the publish and receive the stamp; each drains it when its own build picks the jar up |
 | Co-located library | Each consumer stream holds its own copy and builds its own jar | One line per stream. Every schema records the publish and receives the stamp; only the consumer holding a jar from the publishing stream's line runs tests for it, the others discard it at their next run |
+| Versioned release branches | Each release is branched from the codeline to its own path (`releases/1.4.0`, `releases/1.4.1`) and built there | One line per release. The stamp is diffed against the consumer's baseline build's own release path. A consumer still on the previous release holds it; moving to the release is a line switch that selects only that stamp's suites |
 
 Operational notes:
 
@@ -420,6 +460,28 @@ jobs**:
   previous-publish coordinates do not align with the baseline-based mapping ranges (an earlier edit
   may have shifted every line below it), so it can only be trusted at file granularity.
 
+**Diff 1 when the baseline build came from another location.** Diff 1's original side is the
+source the baseline build was published from, and the baseline build's ledger row names where that
+lived (its source line). Usually it is the publishing location itself, and Diff 1 is the ordinary
+diff from the baseline commit. When the baseline build was published from another line - the
+usual case for a library released from one branch per version (`releases/1.4.0`, then
+`releases/1.4.1`) - the two locations are compared by content instead:
+
+- **Perforce:** `p4 diff2 -q <baseline root>/...@<baseline CL> <current root>/...@<head>`, one call
+  per source root, pairing files by their path below each root. A modified file's "before" content
+  is read from the baseline location and its "after" content from the current one. The
+  changelist-range diff cannot be used here: a release branch created after the baseline has no
+  history at the baseline changelist, so every file would read as added and nothing would be
+  stamped.
+- **Git:** nothing changes. A Git diff compares one commit's tree with another's wherever the
+  branches are, so the diff from the baseline commit is already right.
+
+The comparison runs only at publish time, never on the consumer's selection path. When the two
+locations cannot be paired - a different number of source roots, an unreadable baseline location,
+or a baseline location that shares no file with the current one - the publish logs it and falls
+back to the diff from the baseline commit. A baseline with no build published at its commit (one
+taken from a consumer's sealed commit) has no recorded location, so it also uses the commit diff.
+
 The recorded stamp is **the method ids from Diff 1, keeping only those whose file also appears in
 Diff 2**. Diff 2 is purely a filter over the precise list Diff 1 produced - it never contributes a
 method of its own, and the stored data is always method ids, never file names.
@@ -488,6 +550,46 @@ Two things about the evaluation are worth calling out:
   own tree. A rule that should only fire on the library's own files must say so in its
   `filePathPattern` (e.g. anchor it to the module's path prefix). This mirrors how the source
   project's own static rules are evaluated repo-wide.
+
+**A release's first publish from a relocated tree (Perforce).** A library released from one
+branch per version has no earlier publish on a new release's line, so its window starts at the
+consumer's baseline build - the previous release, in another tree. Measured as a changelist range,
+that window would include the change that created the release branch, so every file on the new
+path (every SQL migration, the POM) would count as changed and the rules would fire on every
+release. A POM would also read as newly added, since it did not exist at that path at the baseline,
+so even a version-only bump would look functional.
+
+Each ledger row therefore records the publishing module's location (`module_root`: the module
+directory's depot path, one `p4 where`; null on Git). When a line's first publish and its baseline
+build both have one, the **relocation** between them is found by stripping the trailing path
+segments the two module roots share: `//libs/billing/releases/1.4.0/billing-core` and
+`//libs/billing/releases/1.4.1/billing-core` give the trees `//libs/billing/releases/1.4.0` and
+`//libs/billing/releases/1.4.1`, so the release's parent POM and sibling files fall inside them.
+The rules then see:
+
+- under the release tree, only the files that differ by content from the baseline tree (one
+  `p4 diff2 -q`, all file types), including a file removed since the baseline at the path it would
+  have;
+- outside it, the changelist range as before, so other changes in the client view still reach the
+  rules - except changes under the library's **other trees**: the tree of every other ledger row
+  with a module root, derived against the release the same way (another release branch, the
+  development line, and the baseline tree itself). Those changes belong to other builds, and this
+  release's own content is already measured by the tree comparison. Without this, a consumer that
+  skipped a release would see that release's branching and edits in the next one's window. A tree
+  that contains the release's tree is never treated as another tree. Which range paths lie inside
+  any tree is decided by their own depot paths, not by the local layout;
+- for each changed POM, its "before" side read from the same path below the baseline tree (by
+  depot path, so the old release need not be in the client view). A version-only bump is inert.
+
+Anything unknown - a baseline row written before `module_root` existed, trees that share no file,
+a failed `p4 diff2` - falls back to the changelist range: more is selected, never less. A later
+publish on the same release line measures from its own previous publish, in the same tree, so it
+is unaffected. Git needs none of this: its window is a commit diff, which spans branches.
+
+Known limitations: the first release each library publishes after this was deployed still sees the
+changelist range, because its baseline build's row has no module root. A release branch that was
+created but never published is not on the ledger, so its changes stay in a later release's window
+(over-selection only).
 
 The consumer's drain resolves each pending forced batch exactly like it resolves method stamps:
 gated on `publishSeq <= resolvedSeq` against the build the consumer actually holds, with the same

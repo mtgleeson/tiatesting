@@ -616,6 +616,81 @@ class SchemaManagerTest {
         }
     }
 
+    /**
+     * An existing DB whose ledger predates the release line columns gets both added once, by the
+     * first JVM to make contact; the existing ledger row holds neither value.
+     *
+     * @param dir the database directory
+     * @throws Exception if the database work fails
+     */
+    @Test
+    void existingDbMissingTheReleaseLineColumnsGetsThemAddedOnce(@TempDir Path dir) throws Exception {
+        assertReleaseLineColumnsAddedOnce(dir, TiaSchema.COL_STAMP_BASELINE_COMMIT, TiaSchema.COL_MODULE_ROOT);
+    }
+
+    /**
+     * An existing DB that already has the stamp baseline column but not the module root column
+     * gets the module root added once.
+     *
+     * @param dir the database directory
+     * @throws Exception if the database work fails
+     */
+    @Test
+    void existingDbMissingOnlyTheModuleRootColumnGetsItAddedOnce(@TempDir Path dir) throws Exception {
+        assertReleaseLineColumnsAddedOnce(dir, TiaSchema.COL_MODULE_ROOT);
+    }
+
+    /**
+     * Drop the given ledger columns from a fresh schema holding one ledger row, then check the
+     * first schema check adds them back (opening one migration connection) and a second check
+     * opens none, leaving the existing row's values null.
+     *
+     * @param dir the database directory
+     * @param droppedColumns the {@code tia_library_publish} columns to drop before the check
+     * @throws Exception if the database work fails
+     */
+    private void assertReleaseLineColumnsAddedOnce(Path dir, String... droppedColumns) throws Exception {
+        // given
+        H2ConnectionProvider provider = new H2ConnectionProvider(H2ConnectionSettings.embedded(dir.toString()));
+        try (Connection connection = provider.get()) {
+            new SchemaManager(new H2Dialect(), opening(provider, new AtomicInteger()), provider.jdbcUrl())
+                    .ensureSchema(connection);
+            try (Statement statement = connection.createStatement()) {
+                for (String column : droppedColumns) {
+                    statement.execute("ALTER TABLE " + TiaSchema.TABLE_TIA_LIBRARY_PUBLISH + " DROP COLUMN " + column);
+                }
+                statement.execute("INSERT INTO " + TiaSchema.TABLE_TIA_LIBRARY + " ("
+                        + TiaSchema.COL_GROUP_ARTIFACT + ") VALUES ('com.example:lib')");
+                statement.execute("INSERT INTO " + TiaSchema.TABLE_TIA_LIBRARY_PUBLISH + " ("
+                        + TiaSchema.COL_GROUP_ARTIFACT + ", " + TiaSchema.COL_PUBLISH_SEQ + ", "
+                        + TiaSchema.COL_PUBLISHED_VERSION + ", " + TiaSchema.COL_PUBLISHED_AT
+                        + ") VALUES ('com.example:lib', 1, '1.0', 1)");
+            }
+
+            // when
+            AtomicInteger openedByFirst = new AtomicInteger();
+            boolean existed = new SchemaManager(new H2Dialect(), opening(provider, openedByFirst), provider.jdbcUrl())
+                    .ensureSchema(connection);
+            AtomicInteger openedBySecond = new AtomicInteger();
+            new SchemaManager(new H2Dialect(), opening(provider, openedBySecond), provider.jdbcUrl())
+                    .ensureSchema(connection);
+
+            // then
+            assertTrue(existed);
+            assertEquals(1, openedByFirst.get());
+            assertEquals(0, openedBySecond.get());
+            try (Statement statement = connection.createStatement();
+                 ResultSet resultSet = statement.executeQuery("SELECT " + TiaSchema.COL_STAMP_BASELINE_COMMIT
+                         + ", " + TiaSchema.COL_MODULE_ROOT + " FROM " + TiaSchema.TABLE_TIA_LIBRARY_PUBLISH)) {
+                assertTrue(resultSet.next());
+                assertNull(resultSet.getString(1));
+                assertNull(resultSet.getString(2));
+            }
+        } finally {
+            provider.close();
+        }
+    }
+
     @Test
     void existingDbMissingTheLibraryLineColumnsGetsThemAddedOnce(@TempDir Path dir) throws Exception {
         // given an existing DB whose library tables predate the line columns and hold one library

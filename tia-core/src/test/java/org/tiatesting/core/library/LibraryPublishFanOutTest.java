@@ -119,7 +119,7 @@ class LibraryPublishFanOutTest {
 
         // when the publish is fanned out
         FanOutResult result = new LibraryPublishFanOut().stampEachSchema(schemas, schema -> open(db, schema), vcs,
-                LIB, "1.0", null, StaticTestSelectionConfig.EMPTY, Collections.<String>emptyList(), "main");
+                LIB, "1.0", null, StaticTestSelectionConfig.EMPTY, Collections.<String>emptyList(), "main", null);
 
         // then every schema is stamped, the line and head were read once, and each distinct
         // baseline was diffed once
@@ -142,7 +142,7 @@ class LibraryPublishFanOutTest {
     private static FanOutResult fanOut(String db, List<String> schemas,
                                        LibraryPublishFanOut.SchemaDataStores dataStores, String publishingBranch) {
         return new LibraryPublishFanOut().stampEachSchema(schemas, dataStores, new NoChangeVCSReader(), LIB,
-                "1.0", null, StaticTestSelectionConfig.EMPTY, Collections.<String>emptyList(), publishingBranch);
+                "1.0", null, StaticTestSelectionConfig.EMPTY, Collections.<String>emptyList(), publishingBranch, null);
     }
 
     /**

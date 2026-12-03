@@ -212,6 +212,45 @@ class PostgresSchemaMigrationTest {
         assertEquals("main", postgresStore.readLibraryPublishes("com.example:lib").get(0).getSourceLine());
     }
 
+    /**
+     * A schema whose ledger predates the release line columns gets both added; the existing row has
+     * neither value and a new row holds both.
+     *
+     * @throws Exception if the database work fails
+     */
+    @Test
+    void existingPostgresSchemaMissingTheReleaseLineColumnsGetsThemAdded() throws Exception {
+        // given
+        DataStore creator = DataStoreFactory.fromConfig(null, POSTGRES_URL, POSTGRES_USER, POSTGRES_PASSWORD,
+                null, BRANCH, null);
+        creator.getTiaData();
+        creator.persistTrackedLibrary(new TrackedLibrary("com.example:lib", "/projects/lib", null));
+        creator.persistLibraryPublish(new LibraryPublish("com.example:lib", "1.0", "H1", "c1", 1L),
+                Collections.<Integer>emptySet(), Collections.<PendingLibraryForcedSelection>emptyList());
+        creator.close();
+        executeInBranchSchema("ALTER TABLE " + TiaSchema.TABLE_TIA_LIBRARY_PUBLISH + " DROP COLUMN "
+                + TiaSchema.COL_STAMP_BASELINE_COMMIT);
+        executeInBranchSchema("ALTER TABLE " + TiaSchema.TABLE_TIA_LIBRARY_PUBLISH + " DROP COLUMN "
+                + TiaSchema.COL_MODULE_ROOT);
+
+        // when
+        postgresStore = DataStoreFactory.fromConfig(null, POSTGRES_URL, POSTGRES_USER, POSTGRES_PASSWORD,
+                null, BRANCH, null);
+        postgresStore.getTiaData();
+        LibraryPublish publish = new LibraryPublish("com.example:lib", "1.1", "H2", "c2", 2L);
+        publish.setStampBaselineCommit("c1");
+        publish.setModuleRoot("//libs/widget/releases/1.1");
+        postgresStore.persistLibraryPublish(publish, Collections.<Integer>emptySet(),
+                Collections.<PendingLibraryForcedSelection>emptyList());
+
+        // then
+        List<LibraryPublish> ledger = postgresStore.readLibraryPublishes("com.example:lib");
+        assertNull(ledger.get(0).getStampBaselineCommit());
+        assertNull(ledger.get(0).getModuleRoot());
+        assertEquals("c1", ledger.get(1).getStampBaselineCommit());
+        assertEquals("//libs/widget/releases/1.1", ledger.get(1).getModuleRoot());
+    }
+
     @Test
     void existingPostgresSchemaWithNarrowFailedSuiteAndSourceDirsColumnsGetsThemWidened() throws Exception {
         // given a schema created by one store, then narrowed back to the old failed-suite and

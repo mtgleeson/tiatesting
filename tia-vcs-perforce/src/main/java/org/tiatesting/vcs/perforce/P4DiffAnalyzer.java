@@ -1,10 +1,12 @@
 package org.tiatesting.vcs.perforce;
 
+import com.perforce.p4java.core.IFileDiff;
 import com.perforce.p4java.core.file.*;
 import com.perforce.p4java.exception.AccessException;
 import com.perforce.p4java.exception.ConnectionException;
 import com.perforce.p4java.exception.P4JavaException;
 import com.perforce.p4java.option.server.GetExtendedFilesOptions;
+import com.perforce.p4java.option.server.GetFileDiffsOptions;
 import org.apache.commons.io.FileUtils;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -97,6 +99,208 @@ public class P4DiffAnalyzer {
     }
 
     /**
+     * Resolve the publishing module's directory to its depot path through the client view, with
+     * one {@code p4 where}. A virtual or importing stream resolves to the real depot location.
+     *
+     * @param p4Context the Perforce context for the workspace
+     * @param moduleDir the absolute directory of the module being published
+     * @return the depot path without a trailing {@code /...}, or null when the directory is not
+     *         mapped in the client view
+     */
+    String resolveModuleLocation(final P4Context p4Context, final String moduleDir) {
+        if (moduleDir == null || moduleDir.trim().isEmpty()) {
+            return null;
+        }
+        for (IFileSpec spec : getSourceAndTestFilesSpecs(p4Context.getP4Connection(),
+                Collections.singletonList(moduleDir))) {
+            String depotPath = stripRecursiveWildcard(spec.getDepotPathString());
+            if (depotPath != null) {
+                return depotPath;
+            }
+        }
+        return null;
+    }
+
+    /**
+     * Find the source files that differ between a build published from another depot location and
+     * the workspace head, by comparing the two locations' content with {@code p4 diff2 -q} - one
+     * server call per source root. Used for a library publish whose mapping baseline build was
+     * published from another source line, such as the previous release's own release branch: that
+     * location's history holds no record of the current location's files, so the changelist-range
+     * diff would see every file as added. Files are paired by their path below each root. See the
+     * "Two diffs" section of the library publish-time stamping chapter in {@code WIKI.md}.
+     *
+     * <p>A modified file's context reads its "before" content from the base location
+     * ({@code originalVcsFetchKey}) and its "after" content from the current one. Old and new paths
+     * are the file's local path under the current root, so they line up with the package-relative
+     * mapping keys whichever side the file exists on.
+     *
+     * @param p4Context the Perforce context for the publishing workspace
+     * @param baseLine the source line the baseline build was published from: comma-joined depot
+     *                 roots, as {@link #joinSourceLine} built it
+     * @param baseCl the changelist the baseline build was published at
+     * @param sourceDirs the publishing module's source directories
+     * @return the differing source files without content, or null when the base roots cannot be
+     *         paired with the current ones (different counts, an unreadable base location, or a
+     *         base side that shares no file with the current one)
+     */
+    Set<SourceFileDiffContext> getDiffFilesFromLine(final P4Context p4Context, final String baseLine,
+                                                    final String baseCl, final List<String> sourceDirs) {
+        if (baseLine == null || baseLine.trim().isEmpty() || sourceDirs == null || sourceDirs.isEmpty()) {
+            return null;
+        }
+        P4Connection p4Connection = p4Context.getP4Connection();
+        boolean caseSensitive = p4Connection.getServer().isCaseSensitive();
+        List<String[]> currentRoots = resolveSourceRoots(p4Connection, sourceDirs, caseSensitive);
+        List<String> baseRoots = new ArrayList<>(new TreeSet<>(Arrays.asList(baseLine.split(","))));
+        if (currentRoots.isEmpty() || currentRoots.size() != baseRoots.size()) {
+            log.info("Cannot pair the baseline source line '{}' with the {} current source root(s) {}; "
+                    + "falling back to the changelist-range diff.", baseLine, currentRoots.size(),
+                    currentRoots.stream().map(root -> root[0]).collect(Collectors.toList()));
+            return null;
+        }
+
+        long started = System.currentTimeMillis();
+        Map<String, SourceFileDiffContext> diffsByDepotPath = new HashMap<>();
+        boolean baseSideSeen = false;
+        for (int i = 0; i < baseRoots.size(); i++) {
+            String baseRoot = baseRoots.get(i).trim();
+            String currentRoot = currentRoots.get(i)[0];
+            String localRoot = currentRoots.get(i)[1];
+            List<IFileDiff> fileDiffs;
+            try {
+                fileDiffs = p4Connection.getServer().getFileDiffs(
+                        FileSpecBuilder.makeFileSpecList(baseRoot + "/...@" + baseCl).get(0),
+                        FileSpecBuilder.makeFileSpecList(currentRoot + "/...@" + p4Context.getHeadCL()).get(0),
+                        null, new GetFileDiffsOptions().setQuiet(true));
+            } catch (P4JavaException e) {
+                log.warn("p4 diff2 between {}@{} and {}@{} failed; falling back to the changelist-range diff: {}",
+                        baseRoot, baseCl, currentRoot, p4Context.getHeadCL(), e.getMessage());
+                return null;
+            }
+            if (fileDiffs == null) {
+                continue;
+            }
+            for (IFileDiff fileDiff : fileDiffs) {
+                IFileDiff.Status status = fileDiff.getStatus();
+                if (status == null || status == IFileDiff.Status.IDENTICAL) {
+                    baseSideSeen |= status != null;
+                    continue;
+                }
+                if (status != IFileDiff.Status.RIGHT_ONLY) {
+                    baseSideSeen = true;
+                }
+                addCrossLocationDiff(fileDiff, baseRoot, currentRoot, localRoot, caseSensitive, diffsByDepotPath);
+            }
+        }
+
+        if (!diffsByDepotPath.isEmpty() && !baseSideSeen) {
+            log.info("Every file under {} is new compared with the baseline source line '{}' at {}; treating "
+                    + "the locations as unrelated and falling back to the changelist-range diff.",
+                    currentRoots.stream().map(root -> root[0]).collect(Collectors.toList()), baseLine, baseCl);
+            return null;
+        }
+        log.info("Compared the baseline source line '{}' at {} with the current source roots at {} in {} ms: "
+                + "{} source file(s) differ.", baseLine, baseCl, p4Context.getHeadCL(),
+                System.currentTimeMillis() - started, diffsByDepotPath.size());
+        return new HashSet<>(diffsByDepotPath.values());
+    }
+
+    /**
+     * Turn one {@code p4 diff2} result into a diff context keyed by its current-location depot
+     * path. A file on the base side only is keyed by where it would sit under the current root.
+     * Files that are not Java or Groovy source are skipped, as the changelist-range diff skips them.
+     *
+     * @param fileDiff the diff2 result; status is not {@code IDENTICAL}
+     * @param baseRoot the base location's depot root
+     * @param currentRoot the current location's depot root
+     * @param localRoot the current root's local workspace directory
+     * @param caseSensitive whether the server treats paths differing only in case as different files
+     * @param diffsByDepotPath the contexts built so far, keyed by current-location depot path
+     */
+    private void addCrossLocationDiff(final IFileDiff fileDiff, final String baseRoot, final String currentRoot,
+                                      final String localRoot, final boolean caseSensitive,
+                                      final Map<String, SourceFileDiffContext> diffsByDepotPath) {
+        IFileDiff.Status status = fileDiff.getStatus();
+        String baseFile = fileDiff.getDepotFile1();
+        String currentFile = fileDiff.getDepotFile2();
+        String relative = status == IFileDiff.Status.LEFT_ONLY
+                ? pathBelowRoot(baseFile, baseRoot, caseSensitive)
+                : pathBelowRoot(currentFile, currentRoot, caseSensitive);
+        if (relative == null || !isFileSourceCode(relative)) {
+            return;
+        }
+        String localPath = new File(localRoot, relative).getPath();
+        SourceFileDiffContext diff;
+        if (status == IFileDiff.Status.RIGHT_ONLY) {
+            diff = new SourceFileDiffContext(null, localPath, ChangeType.ADD);
+            diff.setVcsFetchKey(currentFile);
+        } else if (status == IFileDiff.Status.LEFT_ONLY) {
+            currentFile = currentRoot + "/" + relative;
+            diff = new SourceFileDiffContext(localPath, null, ChangeType.DELETE);
+            diff.setVcsFetchKey(baseFile);
+        } else {
+            diff = new SourceFileDiffContext(localPath, null, ChangeType.MODIFY);
+            diff.setVcsFetchKey(currentFile);
+        }
+        diff.setOriginalVcsFetchKey(baseFile);
+        diffsByDepotPath.put(currentFile, diff);
+    }
+
+    /**
+     * Return a depot file's path below a depot root, by the server's case rule.
+     *
+     * @param depotFile the depot file, or null
+     * @param root the depot root the file lies under
+     * @param caseSensitive whether the server treats paths differing only in case as different files
+     * @return the path below the root without a leading slash, or null when the file is not under it
+     */
+    private static String pathBelowRoot(final String depotFile, final String root, final boolean caseSensitive) {
+        if (depotFile == null || depotFile.length() <= root.length() + 1
+                || !depotFile.regionMatches(!caseSensitive, 0, root, 0, root.length())
+                || depotFile.charAt(root.length()) != '/') {
+            return null;
+        }
+        return depotFile.substring(root.length() + 1);
+    }
+
+    /**
+     * Resolve source directories to their depot roots and local directories through the client
+     * view (one {@code p4 where}), de-duplicated and sorted the way {@link #joinSourceLine} sorts a
+     * line, so the roots pair index by index with a recorded line's roots.
+     *
+     * @param p4Connection the Perforce connection
+     * @param sourceDirs the source directories to resolve
+     * @param caseSensitive whether the server treats paths differing only in case as different files
+     * @return each root as {@code {depotRoot, localRoot}}, sorted by depot-path key
+     */
+    private List<String[]> resolveSourceRoots(final P4Connection p4Connection, final List<String> sourceDirs,
+                                              final boolean caseSensitive) {
+        TreeMap<String, String[]> rootsByKey = new TreeMap<>();
+        for (IFileSpec spec : getSourceAndTestFilesSpecs(p4Connection, sourceDirs)) {
+            String depotRoot = stripRecursiveWildcard(spec.getDepotPathString());
+            String localRoot = stripRecursiveWildcard(spec.getLocalPathString());
+            if (depotRoot != null && localRoot != null) {
+                rootsByKey.putIfAbsent(depotPathKey(depotRoot, caseSensitive), new String[]{depotRoot, localRoot});
+            }
+        }
+        return new ArrayList<>(rootsByKey.values());
+    }
+
+    /**
+     * Strip a trailing recursive wildcard ({@code /...} or {@code \...}) from a depot or local path.
+     *
+     * @param path the path, or null
+     * @return the path without the wildcard, or null when {@code path} is null
+     */
+    private static String stripRecursiveWildcard(final String path) {
+        if (path != null && (path.endsWith("/...") || path.endsWith("\\..."))) {
+            return path.substring(0, path.length() - 4);
+        }
+        return path;
+    }
+
+    /**
      * Build a source line from resolved depot paths: each stripped of a trailing {@code /...},
      * keyed by the server's case rule, de-duplicated, sorted and comma-joined.
      *
@@ -115,7 +319,8 @@ public class P4DiffAnalyzer {
 
     /**
      * Load the before/after file content onto the given diff contexts, keyed by each context's
-     * {@link SourceFileDiffContext#getVcsFetchKey() depot-path fetch key}. For the submitted-range
+     * {@link SourceFileDiffContext#getVcsFetchKey() depot-path fetch key}, the "before" by its
+     * {@link SourceFileDiffContext#getOriginalVcsFetchKey() original-side key}. For the submitted-range
      * case the "before" is read at {@code baseCl} and the "after" at head; for local changes the
      * "before" is read at the workspace's {@link #HAVE_REVISION have revision} and the "after" is
      * the working-copy content from {@link SourceFileDiffContext#getLocalContentPath()}.
@@ -131,18 +336,22 @@ public class P4DiffAnalyzer {
             return;
         }
 
-        // Rebuild the depot-path-keyed map the content readers expect from the contexts' fetch keys.
+        // Rebuild the depot-path-keyed maps the content readers expect from the contexts' fetch
+        // keys. The "before" side is keyed by the original-side key, which differs from the
+        // fetch key only for a diff between two source locations (getDiffFilesFromLine).
+        Map<String, SourceFileDiffContext> originalsByDepotPath = new HashMap<>();
         Map<String, SourceFileDiffContext> diffsByDepotPath = new HashMap<>();
         for (SourceFileDiffContext diff : diffs) {
+            originalsByDepotPath.put(diff.getOriginalVcsFetchKey(), diff);
             diffsByDepotPath.put(diff.getVcsFetchKey(), diff);
         }
 
         P4Connection p4Connection = p4Context.getP4Connection();
         if (checkLocalChanges) {
-            readFileContentForVersion(p4Connection, HAVE_REVISION, true, diffsByDepotPath);
+            readFileContentForVersion(p4Connection, HAVE_REVISION, true, originalsByDepotPath);
             loadLocalContentFromDisk(diffs, false);
         } else {
-            readFileContentForVersion(p4Connection, atChangelist(baseCl), true, diffsByDepotPath);
+            readFileContentForVersion(p4Connection, atChangelist(baseCl), true, originalsByDepotPath);
             readFileContentForVersion(p4Connection, atChangelist(p4Context.getHeadCL()), false, diffsByDepotPath);
         }
     }
@@ -185,34 +394,219 @@ public class P4DiffAnalyzer {
             if (depotPaths.isEmpty()) {
                 return changedPaths;
             }
-
-            // Resolve depot paths to local workspace paths through the client view, then
-            // relativize against the workspace root.
-            List<IFileSpec> whereFileSpecs = p4Context.getP4Connection().getClient()
-                    .where(FileSpecBuilder.makeFileSpecList(depotPaths));
-            String workspaceRootPrefix = buildWorkspaceRootPrefix(p4Context.getP4Connection());
-
-            for (IFileSpec whereFileSpec : whereFileSpecs) {
-                String localPath = whereFileSpec.getLocalPathString();
-                if (localPath == null) {
-                    // not mapped in the client view (or a where info/error entry) - can't be
-                    // expressed as a workspace-relative path.
-                    log.trace("Skipping changed file with no local mapping in the client view: {}",
-                            whereFileSpec.getDepotPathString());
-                    continue;
-                }
-                String normalizedLocalPath = localPath.replace('\\', '/');
-                if (normalizedLocalPath.startsWith(workspaceRootPrefix)) {
-                    changedPaths.add(normalizedLocalPath.substring(workspaceRootPrefix.length()));
-                } else {
-                    log.trace("Skipping changed file outside the client workspace root: {}", normalizedLocalPath);
-                }
-            }
+            changedPaths.addAll(toWorkspaceRelativePaths(p4Context.getP4Connection(), depotPaths));
         } catch (P4JavaException e) {
             throw new VCSAnalyzerException(e);
         }
 
         return changedPaths;
+    }
+
+    /**
+     * Resolve depot paths to local workspace paths through the client view with one
+     * {@code p4 where}, relativized against the workspace root. A depot path need not exist: the
+     * view maps it by its path alone.
+     *
+     * @param p4Connection the Perforce connection
+     * @param depotPaths the depot paths to resolve
+     * @return the workspace-root-relative, forward-slash paths of those the client view maps
+     * @throws P4JavaException if the {@code p4 where} call fails
+     */
+    private Set<String> toWorkspaceRelativePaths(final P4Connection p4Connection, final List<String> depotPaths)
+            throws P4JavaException {
+        Set<String> paths = new HashSet<>();
+        List<IFileSpec> whereFileSpecs = p4Connection.getClient().where(FileSpecBuilder.makeFileSpecList(depotPaths));
+        String workspaceRootPrefix = buildWorkspaceRootPrefix(p4Connection);
+        for (IFileSpec whereFileSpec : whereFileSpecs) {
+            String localPath = whereFileSpec.getLocalPathString();
+            if (localPath == null) {
+                // not mapped in the client view (or a where info/error entry) - can't be
+                // expressed as a workspace-relative path.
+                log.trace("Skipping changed file with no local mapping in the client view: {}",
+                        whereFileSpec.getDepotPathString());
+                continue;
+            }
+            String normalizedLocalPath = localPath.replace('\\', '/');
+            if (normalizedLocalPath.startsWith(workspaceRootPrefix)) {
+                paths.add(normalizedLocalPath.substring(workspaceRootPrefix.length()));
+            } else {
+                log.trace("Skipping changed file outside the client workspace root: {}", normalizedLocalPath);
+            }
+        }
+        return paths;
+    }
+
+    /**
+     * Rebuild a release's first forced-selection window for a relocated tree. The changelist range
+     * from the baseline lists every file the release branch was created with; for files under the
+     * current tree it is replaced by the files that differ by content from the baseline tree (one
+     * {@code p4 diff2 -q}, all file types). Range paths outside the current tree - other changes in
+     * the client view - are kept unless they lie under one of the library's other trees (another
+     * release branch, its development line), whose changes belong to those builds. Both are decided
+     * by the range paths' own depot paths (one {@code p4 where}), so no assumption is made about how
+     * the client view lays the trees out. See the source-lines section of the library publish-time
+     * stamping chapter in {@code WIKI.md}.
+     *
+     * @param p4Context the Perforce context for the publishing workspace
+     * @param rangePaths the workspace-relative paths the changelist range from the baseline listed
+     * @param baseLocation the baseline build's tree root (depot path)
+     * @param baseCl the changelist the baseline build was published at
+     * @param currentLocation the publishing build's tree root (depot path)
+     * @param otherLocations the roots (depot paths) of the library's other trees, whose range paths
+     *                       are dropped
+     * @return the range paths outside the current tree and the other trees, plus the differing files
+     *         under the current tree (a file only in the base tree at the path it would have), or
+     *         null when the two trees cannot be compared (the call failed, or they share no file)
+     */
+    Set<String> relocateChangedFilePaths(final P4Context p4Context, final Set<String> rangePaths,
+                                         final String baseLocation, final String baseCl,
+                                         final String currentLocation, final Set<String> otherLocations) {
+        P4Connection p4Connection = p4Context.getP4Connection();
+        boolean caseSensitive = p4Connection.getServer().isCaseSensitive();
+        long started = System.currentTimeMillis();
+        List<IFileDiff> fileDiffs;
+        try {
+            fileDiffs = p4Connection.getServer().getFileDiffs(
+                    FileSpecBuilder.makeFileSpecList(baseLocation + "/...@" + baseCl).get(0),
+                    FileSpecBuilder.makeFileSpecList(currentLocation + "/...@" + p4Context.getHeadCL()).get(0),
+                    null, new GetFileDiffsOptions().setQuiet(true));
+        } catch (P4JavaException e) {
+            log.warn("p4 diff2 between {}@{} and {}@{} failed; using the changelist range: {}",
+                    baseLocation, baseCl, currentLocation, p4Context.getHeadCL(), e.getMessage());
+            return null;
+        }
+
+        List<String> depotPaths = new ArrayList<>();
+        boolean baseSideSeen = false;
+        for (IFileDiff fileDiff : fileDiffs == null ? Collections.<IFileDiff>emptyList() : fileDiffs) {
+            IFileDiff.Status status = fileDiff.getStatus();
+            if (status == null) {
+                continue;
+            }
+            if (status != IFileDiff.Status.RIGHT_ONLY) {
+                baseSideSeen = true;
+            }
+            if (status == IFileDiff.Status.IDENTICAL) {
+                continue;
+            }
+            String depotPath = status == IFileDiff.Status.LEFT_ONLY
+                    ? relocate(fileDiff.getDepotFile1(), baseLocation, currentLocation, caseSensitive)
+                    : fileDiff.getDepotFile2();
+            if (depotPath != null) {
+                depotPaths.add(depotPath);
+            }
+        }
+        if (!depotPaths.isEmpty() && !baseSideSeen) {
+            log.info("Every file under {} is new compared with {}@{}; treating the locations as unrelated and "
+                    + "using the changelist range.", currentLocation, baseLocation, baseCl);
+            return null;
+        }
+
+        Set<String> differing;
+        try {
+            differing = depotPaths.isEmpty() ? new HashSet<String>() : toWorkspaceRelativePaths(p4Connection, depotPaths);
+        } catch (P4JavaException e) {
+            throw new VCSAnalyzerException(e);
+        }
+        Set<String> window = new HashSet<>(differing);
+        int outside = 0;
+        int otherTrees = 0;
+        Map<String, String> rangeDepotPaths = rangePaths.isEmpty() ? Collections.<String, String>emptyMap()
+                : resolveDepotPaths(p4Connection, rangePaths, buildWorkspaceRootPrefix(p4Connection));
+        for (String path : rangePaths) {
+            String depotPath = rangeDepotPaths.get(path);
+            if (depotPath != null && pathBelowRoot(depotPath, currentLocation, caseSensitive) != null) {
+                continue;
+            }
+            if (depotPath != null && isBelowAny(depotPath, otherLocations, caseSensitive)) {
+                otherTrees++;
+                continue;
+            }
+            window.add(path);
+            outside++;
+        }
+        log.info("Compared {}@{} with {}@{} in {} ms: {} file(s) differ; {} changed file(s) outside the tree kept, "
+                        + "{} in the library's other trees {} left out.",
+                baseLocation, baseCl, currentLocation, p4Context.getHeadCL(), System.currentTimeMillis() - started,
+                differing.size(), outside, otherTrees, otherLocations);
+        return window;
+    }
+
+    /**
+     * Whether a depot path lies below any of the given roots.
+     *
+     * @param depotPath the depot path to test
+     * @param roots the depot roots
+     * @param caseSensitive whether the server compares paths case-sensitively
+     * @return true when the path is below one of the roots
+     */
+    private static boolean isBelowAny(final String depotPath, final Set<String> roots, final boolean caseSensitive) {
+        for (String root : roots) {
+            if (pathBelowRoot(depotPath, root, caseSensitive) != null) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /**
+     * Load the "before" and "after" content of workspace-relative paths under a relocated tree:
+     * the "before" side from the same path below the baseline location at the baseline changelist,
+     * by depot path (the baseline location need not be in the client view), and the "after" side
+     * from the current location at head. One {@code p4 where} plus one existence query and one
+     * batched {@code p4 print} per side.
+     *
+     * @param p4Context the Perforce context for the publishing workspace
+     * @param paths the workspace-relative paths to load, under the current location
+     * @param baseLocation the baseline build's tree root (depot path)
+     * @param baseCl the changelist the baseline build was published at
+     * @param currentLocation the publishing build's tree root (depot path)
+     * @return one entry per requested path; a side is null when the file does not exist there, and
+     *         a path outside the current location has its "before" side read at the same path
+     */
+    Map<String, FileContentPair> loadFileContentsFromLocation(final P4Context p4Context, final Set<String> paths,
+                                                              final String baseLocation, final String baseCl,
+                                                              final String currentLocation) {
+        Map<String, FileContentPair> contents = new HashMap<>();
+        if (paths.isEmpty()) {
+            return contents;
+        }
+        P4Connection p4Connection = p4Context.getP4Connection();
+        boolean caseSensitive = p4Connection.getServer().isCaseSensitive();
+        Map<String, String> depotPathByPath = resolveDepotPaths(p4Connection, paths,
+                buildWorkspaceRootPrefix(p4Connection));
+        Map<String, String> baseDepotPathByPath = new HashMap<>();
+        for (Map.Entry<String, String> entry : depotPathByPath.entrySet()) {
+            String relocated = relocate(entry.getValue(), currentLocation, baseLocation, caseSensitive);
+            baseDepotPathByPath.put(entry.getKey(), relocated != null ? relocated : entry.getValue());
+        }
+
+        Map<String, String> oldByDepotPath = printExistingDepotFiles(p4Connection, baseDepotPathByPath.values(),
+                atChangelist(baseCl));
+        Map<String, String> newByDepotPath = printExistingDepotFiles(p4Connection, depotPathByPath.values(),
+                atChangelist(p4Context.getHeadCL()));
+        for (String path : paths) {
+            String depotPath = depotPathByPath.get(path);
+            String baseDepotPath = baseDepotPathByPath.get(path);
+            contents.put(path, new FileContentPair(baseDepotPath != null ? oldByDepotPath.get(baseDepotPath) : null,
+                    depotPath != null ? newByDepotPath.get(depotPath) : null));
+        }
+        return contents;
+    }
+
+    /**
+     * Move a depot file from below one root to the same path below another.
+     *
+     * @param depotFile the depot file, or null
+     * @param fromRoot the root it lies under
+     * @param toRoot the root to move it under
+     * @param caseSensitive whether the server treats paths differing only in case as different files
+     * @return the file below {@code toRoot}, or null when it is not under {@code fromRoot}
+     */
+    private static String relocate(final String depotFile, final String fromRoot, final String toRoot,
+                                   final boolean caseSensitive) {
+        String below = pathBelowRoot(depotFile, fromRoot, caseSensitive);
+        return below != null ? toRoot + "/" + below : null;
     }
 
     /**

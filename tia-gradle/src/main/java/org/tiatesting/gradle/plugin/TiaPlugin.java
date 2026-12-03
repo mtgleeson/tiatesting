@@ -733,7 +733,9 @@ public class TiaPlugin implements Plugin<Project> {
      * @param publishingBranch the branch this workspace identifies as - the publish's source line
      *                         on a VCS where a branch is the line; it selects no schema
      * @param staticConfig this project's static test selection configuration
-     * @param publishingSourceDirs this project's own source roots, which the publish diff runs over
+     * @param publishingSourceDirs this project's own source roots, which the publish diff runs over;
+     *                             this project's directory is recorded on each ledger row as the
+     *                             publishing module root
      */
     private void stampPublishToEachConsumingSchema(final String groupArtifact,
                                                    final String publishedVersion,
@@ -752,7 +754,8 @@ public class TiaPlugin implements Plugin<Project> {
 
         LibraryPublishFanOut.FanOutResult result = new LibraryPublishFanOut().stampEachSchema(schemas,
                 this::buildDataStoreForSchema, vcsReader, groupArtifact, publishedVersion, jarFilePath,
-                staticConfig, publishingSourceDirs, publishingBranch);
+                staticConfig, publishingSourceDirs, publishingBranch,
+                project.getProjectDir().getAbsolutePath());
 
         String failure = result.failureMessage(groupArtifact, publishedVersion);
         if (failure != null) {

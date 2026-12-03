@@ -88,7 +88,8 @@ public class PublishLibStampMojo extends AbstractTiaMojo {
                     schemaName -> DataStoreFactory.forSchema(getTiaDBFilePath(), getTiaDBUrl(), dbUser,
                             dbPassword, getTiaDBDialect(), schemaName),
                     workspaceIdentity.openVCSReader(), groupArtifact, publishedVersion, jarFilePath,
-                    staticConfig, publishingSourceDirs, workspaceIdentity.getBranch());
+                    staticConfig, publishingSourceDirs, workspaceIdentity.getBranch(),
+                    getProject().getBasedir().getAbsolutePath());
         }
 
         // Every schema is attempted rather than failing at the first, so a partial stamp leaves the

@@ -56,6 +56,25 @@ public class P4Reader implements VCSReader {
         return p4DiffAnalyzer.getDiffFiles(p4Context, baseChangeNum, sourceAndTestFilesDir, checkLocalChanges);
     }
 
+    /**
+     * {@inheritDoc}
+     *
+     * <p>Compares the baseline build's depot roots with the current ones by content
+     * ({@code p4 diff2 -q}, one call per source root): a release branch created after the baseline
+     * has no history at the baseline changelist, so the changelist-range diff would report every
+     * file as added.
+     *
+     * @param baseLine the source line the baseline build was published from
+     * @param baseCommit the changelist the baseline build was published at
+     * @param sourceFilesDirs the publishing module's source directories
+     * @return the differing files without content, or null when the locations cannot be paired
+     */
+    @Override
+    public Set<SourceFileDiffContext> getDiffFilesFromLine(final String baseLine, final String baseCommit,
+                                                           final List<String> sourceFilesDirs) {
+        return p4DiffAnalyzer.getDiffFilesFromLine(p4Context, baseLine, baseCommit, sourceFilesDirs);
+    }
+
     @Override
     public void loadContentForDiffs(final Collection<SourceFileDiffContext> diffs, final String baseChangeNum,
                                     final boolean checkLocalChanges) {
@@ -128,6 +147,62 @@ public class P4Reader implements VCSReader {
     @Override
     public String getSourceLine(final List<String> sourceDirs, final String workspaceBranch) {
         return p4DiffAnalyzer.resolveSourceLine(p4Context, sourceDirs);
+    }
+
+    /**
+     * {@inheritDoc}
+     *
+     * <p>On Perforce the module's depot path, resolved through the client view with one
+     * {@code p4 where}.
+     *
+     * @param moduleDir {@inheritDoc}
+     * @return the depot path, or null when the directory is not mapped in the client view
+     */
+    @Override
+    public String getModuleLocation(final String moduleDir) {
+        return p4DiffAnalyzer.resolveModuleLocation(p4Context, moduleDir);
+    }
+
+    /**
+     * {@inheritDoc}
+     *
+     * <p>One {@code p4 diff2 -q} between the two depot locations, all file types, and one
+     * {@code p4 where} to tell which range paths lie outside the current tree and the other trees.
+     *
+     * @param rangePaths {@inheritDoc}
+     * @param baseLocation {@inheritDoc}
+     * @param baseCommit {@inheritDoc}
+     * @param currentLocation {@inheritDoc}
+     * @param otherLocations {@inheritDoc}
+     * @return {@inheritDoc}
+     */
+    @Override
+    public Set<String> relocateChangedFilePaths(final Set<String> rangePaths, final String baseLocation,
+                                                final String baseCommit, final String currentLocation,
+                                                final Set<String> otherLocations) {
+        return p4DiffAnalyzer.relocateChangedFilePaths(p4Context, rangePaths, baseLocation, baseCommit,
+                currentLocation, otherLocations);
+    }
+
+    /**
+     * {@inheritDoc}
+     *
+     * <p>The "before" side is printed by depot path, so the baseline location need not be in the
+     * client view.
+     *
+     * @param paths {@inheritDoc}
+     * @param baseLocation {@inheritDoc}
+     * @param baseCommit {@inheritDoc}
+     * @param currentLocation {@inheritDoc}
+     * @return {@inheritDoc}
+     */
+    @Override
+    public Map<String, FileContentPair> loadFileContentsFromLocation(final Set<String> paths,
+                                                                     final String baseLocation,
+                                                                     final String baseCommit,
+                                                                     final String currentLocation) {
+        return p4DiffAnalyzer.loadFileContentsFromLocation(p4Context, paths, baseLocation, baseCommit,
+                currentLocation);
     }
 
     @Override
