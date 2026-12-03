@@ -176,8 +176,9 @@ class P4DiffAnalyzerContentSubsetTest {
     }
 
     /**
-     * Build a {@code p4 print}-shaped blob: a {@code //path - edit change 1 (text)} header per
-     * file followed by its content.
+     * Build a {@code p4 print}-shaped blob as p4java's {@code execStreamCmd} returns it: a
+     * {@code //path - edit change 1 (text)} header line per file, then a blank separator line, then
+     * its content.
      *
      * @param depotPaths the depot paths to emit headers for
      * @param contents per-file content (same length)
@@ -186,7 +187,7 @@ class P4DiffAnalyzerContentSubsetTest {
     private static String printedFiles(List<String> depotPaths, List<String> contents) {
         StringBuilder b = new StringBuilder();
         for (int i = 0; i < depotPaths.size(); i++) {
-            b.append(depotPaths.get(i)).append("#1 - edit change 1 (text)\n");
+            b.append(depotPaths.get(i)).append("#1 - edit change 1 (text)\n\n");
             b.append(contents.get(i));
             if (!contents.get(i).endsWith("\n")) {
                 b.append('\n');

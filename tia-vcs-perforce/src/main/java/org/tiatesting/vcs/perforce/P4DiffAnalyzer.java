@@ -1388,8 +1388,8 @@ public class P4DiffAnalyzer {
      *
      * <p>The returned stream is the concatenation of every file's {@code p4 print} output:
      * each file is prefixed by a header line of the form
-     * {@code //depot/path#rev - <action> change <CL> (<type>)} followed by the raw file
-     * content bytes. {@link #parseBatchedPrintStream} locates the header line positions in
+     * {@code //depot/path#rev - <action> change <CL> (<type>)} and a blank separator line,
+     * followed by the raw file content bytes. {@link #parseBatchedPrintStream} locates the header line positions in
      * the byte buffer and slices the content for each file as the bytes between two
      * consecutive header lines (preserving line endings, leading blank lines and trailing
      * newlines verbatim - important for line-level diff accuracy).
@@ -1518,22 +1518,6 @@ public class P4DiffAnalyzer {
     }
 
     /**
-     * Locate each {@code //depot/path#rev - ...} header line in {@code streamBytes} and slice
-     * the content for each file as the verbatim bytes between consecutive header line
-     * starts. Slicing by byte position (rather than reading line-by-line and rejoining)
-     * preserves line endings, leading blank lines and trailing newlines exactly as the
-     * server emitted them - critical so the line-level diff comparison in
-     * {@code MethodImpactAnalyzer} sees the same byte shape that the serial per-file fetch
-     * would have produced.
-     *
-     * @param streamBytes the raw stream contents
-     * @param expectedDepotPaths depot paths the caller requested (used to validate header
-     *                           candidates - prevents a content line that happens to look
-     *                           like a header from being mistaken for one)
-     * @return content keyed by depot path; files whose header was not found in the stream
-     *         are absent from the map
-     */
-    /**
      * Matches the portion of a p4 print header that comes <em>after</em> {@code <path>#}, up
      * to the end of the header line. Shape: {@code <digits> - <whatever> (<type>)}. The
      * {@code <whatever>} segment varies by action ({@code edit change 1234},
@@ -1544,6 +1528,29 @@ public class P4DiffAnalyzer {
     private static final Pattern P4_PRINT_HEADER_TAIL =
             Pattern.compile("\\d+ - .* \\([^)]+\\)");
 
+    /**
+     * Locate each {@code //depot/path#rev - ...} header line in {@code streamBytes} and slice
+     * the content for each file as the verbatim bytes between the end of its header and the start
+     * of the next header. Slicing by byte position (rather than reading line-by-line and
+     * rejoining) preserves line endings, leading blank lines and trailing newlines exactly as the
+     * server emitted them - critical so the line-level diff comparison in
+     * {@code MethodImpactAnalyzer} sees each file's real line numbers, which the mapping's method
+     * ranges are measured in.
+     *
+     * <p>p4java's {@code execStreamCmd("print", ...)} writes a blank separator line after each
+     * header line (the header is an info message followed by a line break), so one {@code \n}
+     * directly after the header line is not content and is skipped. Without that, every file
+     * would gain a leading blank line: each line number shifted by one, and an XML file such as a
+     * POM unparseable because its declaration no longer starts the document. A file that starts
+     * with a blank line keeps it - its own {@code \n} follows the separator.
+     *
+     * @param streamBytes the raw stream contents
+     * @param expectedDepotPaths depot paths the caller requested (used to validate header
+     *                           candidates - prevents a content line that happens to look
+     *                           like a header from being mistaken for one)
+     * @return content keyed by depot path; files whose header was not found in the stream
+     *         are absent from the map
+     */
     private Map<String, String> parseBatchedPrintStream(byte[] streamBytes,
                                                         List<String> expectedDepotPaths) {
         String stream = new String(streamBytes, StandardCharsets.UTF_8);
@@ -1582,6 +1589,9 @@ public class P4DiffAnalyzer {
                 m.region(afterHash, lineDataEnd);
                 if (m.matches()) {
                     int contentStart = (nlIdx == -1) ? stream.length() : nlIdx + 1;
+                    if (contentStart < stream.length() && stream.charAt(contentStart) == '\n') {
+                        contentStart++; // p4java's separator line after the header
+                    }
                     headerSpans.add(new int[]{idx, contentStart});
                     headerDepotPaths.add(expectedPath);
                     break;  // first valid header for this path wins; move to next path
