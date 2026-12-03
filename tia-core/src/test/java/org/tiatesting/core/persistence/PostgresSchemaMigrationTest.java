@@ -212,6 +212,40 @@ class PostgresSchemaMigrationTest {
         assertEquals("main", postgresStore.readLibraryPublishes("com.example:lib").get(0).getSourceLine());
     }
 
+    /**
+     * A schema whose ledger predates the stamp baseline column gets it added; the existing row has
+     * none and a new row holds its value.
+     *
+     * @throws Exception if the database work fails
+     */
+    @Test
+    void existingPostgresSchemaMissingTheStampBaselineColumnGetsItAdded() throws Exception {
+        // given
+        DataStore creator = DataStoreFactory.fromConfig(null, POSTGRES_URL, POSTGRES_USER, POSTGRES_PASSWORD,
+                null, BRANCH, null);
+        creator.getTiaData();
+        creator.persistTrackedLibrary(new TrackedLibrary("com.example:lib", "/projects/lib", null));
+        creator.persistLibraryPublish(new LibraryPublish("com.example:lib", "1.0", "H1", "c1", 1L),
+                Collections.<Integer>emptySet(), Collections.<PendingLibraryForcedSelection>emptyList());
+        creator.close();
+        executeInBranchSchema("ALTER TABLE " + TiaSchema.TABLE_TIA_LIBRARY_PUBLISH + " DROP COLUMN "
+                + TiaSchema.COL_STAMP_BASELINE_COMMIT);
+
+        // when
+        postgresStore = DataStoreFactory.fromConfig(null, POSTGRES_URL, POSTGRES_USER, POSTGRES_PASSWORD,
+                null, BRANCH, null);
+        postgresStore.getTiaData();
+        LibraryPublish publish = new LibraryPublish("com.example:lib", "1.1", "H2", "c2", 2L);
+        publish.setStampBaselineCommit("c1");
+        postgresStore.persistLibraryPublish(publish, Collections.<Integer>emptySet(),
+                Collections.<PendingLibraryForcedSelection>emptyList());
+
+        // then
+        List<LibraryPublish> ledger = postgresStore.readLibraryPublishes("com.example:lib");
+        assertNull(ledger.get(0).getStampBaselineCommit());
+        assertEquals("c1", ledger.get(1).getStampBaselineCommit());
+    }
+
     @Test
     void existingPostgresSchemaWithNarrowFailedSuiteAndSourceDirsColumnsGetsThemWidened() throws Exception {
         // given a schema created by one store, then narrowed back to the old failed-suite and

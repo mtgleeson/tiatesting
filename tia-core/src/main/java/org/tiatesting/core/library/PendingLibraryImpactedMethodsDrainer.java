@@ -41,10 +41,12 @@ import java.util.regex.Pattern;
  *
  * <p><b>Source lines.</b> Each ledger row names the source line its build was published from.
  * A library that follows no line yet starts following the line of the build it resolves, and
- * pending batches from other lines are discarded unrun. A library that follows a line and
- * resolves a build from another has switched line: every tracked suite is selected, all of its
- * pending batches are discarded and the new line is followed. See the source-lines section of the
- * same chapter.
+ * pending batches from other lines are discarded unrun - unless their build's stamp is complete
+ * against the library's current mapping baseline, in which case they are held for a possible move
+ * to that build. A library that follows a line and resolves a build from another has switched
+ * line: when the resolved build's stamp is complete against the current baseline only that
+ * stamp's suites are selected, otherwise every tracked suite is; all its other pending batches are
+ * discarded and the new line is followed. See the source-lines section of the same chapter.
  *
  * <p>The drain also reports the commit each identified build was published at. The seal uses it
  * as the library's mapping baseline: the re-covered suites' line numbers describe the library
@@ -121,15 +123,15 @@ public class PendingLibraryImpactedMethodsDrainer {
                 drainResult.setHeldBuildCommit(entry.getKey(), entry.getValue().getCommitValue());
             }
             if (!SourceLines.matches(followedLine, resolvedLine)) {
-                switchLine(entry.getKey(), entry.getValue(), pendingByLibrary, forcedByLibrary,
-                        testSuitesTracked, testsFromDrain, drainResult);
+                switchLine(dataStore, trackedLibraries.get(entry.getKey()), entry.getValue(), pendingByLibrary,
+                        forcedByLibrary, testSuitesTracked, testsFromDrain, drainResult);
                 lineSwitched.add(entry.getKey());
             }
         }
 
         // Filled only for libraries that have a pending batch and resolved a build, so a forced
         // run that merely identifies held builds reads no ledger here.
-        Map<String, Map<Long, String>> lineBySeqByLibrary = new HashMap<>();
+        Map<String, Map<Long, LibraryPublish>> publishesBySeqByLibrary = new HashMap<>();
 
         for (Map.Entry<String, List<PendingLibraryImpactedMethod>> entry : pendingByLibrary.entrySet()) {
             TrackedLibrary library = trackedLibraries.get(entry.getKey());
@@ -140,7 +142,8 @@ public class PendingLibraryImpactedMethodsDrainer {
             LibraryPublish resolved = resolvedBuildByLibrary.get(entry.getKey());
             if (resolved != null && !lineSwitched.contains(entry.getKey())) {
                 drainPendingMethodsForLibrary(dataStore, library, entry.getValue(), resolved,
-                        readLineBySeq(dataStore, entry.getKey(), lineBySeqByLibrary), testsFromDrain, drainResult);
+                        readPublishesBySeq(dataStore, entry.getKey(), publishesBySeqByLibrary), testsFromDrain,
+                        drainResult);
             }
         }
 
@@ -156,7 +159,7 @@ public class PendingLibraryImpactedMethodsDrainer {
                 LibraryPublish resolved = resolvedBuildByLibrary.get(entry.getKey());
                 if (resolved != null && !lineSwitched.contains(entry.getKey())) {
                     drainForcedSelectionsForLibrary(library, entry.getValue(), resolved,
-                            readLineBySeq(dataStore, entry.getKey(), lineBySeqByLibrary), testSuitesTracked,
+                            readPublishesBySeq(dataStore, entry.getKey(), publishesBySeqByLibrary), testSuitesTracked,
                             forcedResolver, testsFromDrain, drainResult);
                 }
             }
@@ -167,15 +170,18 @@ public class PendingLibraryImpactedMethodsDrainer {
 
     /**
      * Apply a line switch: the library holds a build from another source line than the one it
-     * follows. The mapping does not record which methods belong to the library, and a diff across
-     * lines cannot be matched to the mapping's line numbers, so no narrower selection exists -
-     * every tracked suite is selected. All of the library's pending batches are reported as
-     * discarded, whichever line they are from: the old line's no longer apply to the held jar, and
-     * the new line's are covered by running everything. The seal then follows the new line from
-     * the resolved sequence. See the source-lines section of the library publish-time stamping
-     * chapter in {@code WIKI.md}.
+     * follows. When the resolved build's stamp is complete against the library's current mapping
+     * baseline (see {@link #isStampUsable}), that stamp alone lists every tracked method that
+     * differs between the jar the mapping was covered against and the jar now held, so only its
+     * suites - and the suites of that build's own forced selections - are selected. Otherwise no
+     * narrower selection is known and every tracked suite is selected. Every other pending batch of
+     * the library is reported as discarded, whichever line it is from: the old line's no longer
+     * apply to the held jar, and the new line's are covered by the selection. The seal then follows
+     * the new line from the resolved sequence. See the source-lines section of the library
+     * publish-time stamping chapter in {@code WIKI.md}.
      *
-     * @param groupArtifact the library that switched line.
+     * @param dataStore the persistence layer for test-suite resolution.
+     * @param library the tracked library that switched line.
      * @param resolved the ledger row of the build the library resolved to, on the new line.
      * @param pendingByLibrary pending method batches by library coordinate.
      * @param forcedByLibrary pending forced-selection batches by library coordinate.
@@ -184,19 +190,43 @@ public class PendingLibraryImpactedMethodsDrainer {
      * @param drainResult accumulator for the discarded batch keys, the line to follow and the
      *                    applied sequence.
      */
-    private void switchLine(String groupArtifact, LibraryPublish resolved,
+    private void switchLine(DataStore dataStore, TrackedLibrary library, LibraryPublish resolved,
                             Map<String, List<PendingLibraryImpactedMethod>> pendingByLibrary,
                             Map<String, List<PendingLibraryForcedSelection>> forcedByLibrary,
                             Map<String, TestSuiteTracker> testSuitesTracked,
                             Set<String> testsFromDrain, LibraryImpactDrainResult drainResult) {
-        testsFromDrain.addAll(testSuitesTracked.keySet());
+        String groupArtifact = library.getGroupArtifact();
+        boolean precise = isStampUsable(resolved, library);
+        if (!precise) {
+            testsFromDrain.addAll(testSuitesTracked.keySet());
+        }
+        Set<String> selected = new LinkedHashSet<>();
         for (PendingLibraryImpactedMethod batch : pendingByLibrary
                 .getOrDefault(groupArtifact, Collections.<PendingLibraryImpactedMethod>emptyList())) {
-            drainResult.addDiscardedBatch(groupArtifact, batch.getPublishSeq());
+            if (precise && batch.getPublishSeq() == resolved.getPublishSeq()) {
+                selected.addAll(resolveTestSuitesFromMethodIds(batch.getSourceMethodIds(), dataStore));
+                drainResult.addDrainedBatch(groupArtifact, batch.getPublishSeq());
+            } else {
+                drainResult.addDiscardedBatch(groupArtifact, batch.getPublishSeq());
+            }
         }
+        StaticTestSelectionResolver forcedResolver = new StaticTestSelectionResolver(StaticTestSelectionConfig.EMPTY);
         for (PendingLibraryForcedSelection batch : forcedByLibrary
                 .getOrDefault(groupArtifact, Collections.<PendingLibraryForcedSelection>emptyList())) {
-            drainResult.addDiscardedForcedBatch(groupArtifact, batch.getPublishSeq());
+            if (precise && batch.getPublishSeq() == resolved.getPublishSeq()) {
+                selected.addAll(forcedResolver.resolveForcedSelection(batch.getMode(),
+                        compilePatterns(batch.getSuiteNamePatterns()), testSuitesTracked));
+                drainResult.addDrainedForcedBatch(groupArtifact, batch.getPublishSeq());
+            } else {
+                drainResult.addDiscardedForcedBatch(groupArtifact, batch.getPublishSeq());
+            }
+        }
+        if (precise) {
+            testsFromDrain.addAll(selected);
+            log.info("Library '{}' switched source line to '{}' (seq {}, version '{}'); its stamp was measured from "
+                    + "this schema's mapping baseline '{}' - {} tests selected.", groupArtifact,
+                    resolved.getSourceLine(), resolved.getPublishSeq(), resolved.getPublishedVersion(),
+                    library.getMappingBaselineCommit(), selected.size());
         }
         drainResult.setLineToFollow(groupArtifact, resolved.getSourceLine());
         drainResult.setAppliedSeq(groupArtifact, resolved.getPublishSeq());
@@ -251,22 +281,22 @@ public class PendingLibraryImpactedMethodsDrainer {
 
     /**
      * Drain one library's pending stamps against the build the source project resolved. A batch
-     * published from another source line than the resolved build's is discarded - the resolved
-     * jar does not contain it. Of the rest, every batch at or below the resolved build's sequence
-     * drains.
+     * published from another source line than the resolved build's is never run - the resolved
+     * jar does not contain it - and is held or discarded by {@link #holdOrDiscard}. Of the rest,
+     * every batch at or below the resolved build's sequence drains.
      *
      * @param dataStore the persistence layer for test-suite resolution
      * @param library the tracked library whose pending batches are evaluated
      * @param pendingBatches the library's pending batches
      * @param resolved the ledger row of the build the library resolved to, from
      *                 {@link #resolveBuildsOnce}
-     * @param lineBySeq the source line of each of the library's publishes, by publish sequence
+     * @param publishesBySeq the library's publishes, by publish sequence
      * @param testsFromDrain accumulator for the test suites selected by drained batches
      * @param drainResult accumulator for the drained batch keys and applied sequences
      */
     private void drainPendingMethodsForLibrary(DataStore dataStore, TrackedLibrary library,
                                                List<PendingLibraryImpactedMethod> pendingBatches,
-                                               LibraryPublish resolved, Map<Long, String> lineBySeq,
+                                               LibraryPublish resolved, Map<Long, LibraryPublish> publishesBySeq,
                                                Set<String> testsFromDrain,
                                                LibraryImpactDrainResult drainResult) {
         String groupArtifact = library.getGroupArtifact();
@@ -274,8 +304,11 @@ public class PendingLibraryImpactedMethodsDrainer {
 
         boolean anyDrained = false;
         for (PendingLibraryImpactedMethod batch : pendingBatches) {
-            if (isFromAnotherLine(groupArtifact, batch.getPublishSeq(), lineBySeq, resolved)) {
-                drainResult.addDiscardedBatch(groupArtifact, batch.getPublishSeq());
+            LibraryPublish batchPublish = publishesBySeq.get(batch.getPublishSeq());
+            if (isFromAnotherLine(batchPublish, resolved)) {
+                if (!holdOrDiscard(library, batchPublish, batch.getPublishSeq(), resolved)) {
+                    drainResult.addDiscardedBatch(groupArtifact, batch.getPublishSeq());
+                }
                 continue;
             }
             if (batch.getPublishSeq() <= resolvedSeq) {
@@ -300,14 +333,15 @@ public class PendingLibraryImpactedMethodsDrainer {
     /**
      * Drain one library's pending forced-selection batches against the build the source project
      * resolved, by the same rules as the method drain: a batch from another source line is
-     * discarded, and each remaining batch at or below the resolved sequence has its forced suites
-     * resolved against the consumer's current tracked suites and unioned into the run set.
+     * held or discarded by {@link #holdOrDiscard}, and each remaining batch at or below the
+     * resolved sequence has its forced suites resolved against the consumer's current tracked
+     * suites and unioned into the run set.
      *
      * @param library the tracked library whose forced batches are evaluated.
      * @param forcedBatches the library's pending forced-selection batches.
      * @param resolved the ledger row of the build the library resolved to, from
      *                 {@link #resolveBuildsOnce}.
-     * @param lineBySeq the source line of each of the library's publishes, by publish sequence.
+     * @param publishesBySeq the library's publishes, by publish sequence.
      * @param testSuitesTracked the consumer's tracked suites, used to resolve RUN_ALL / SUITE_NAMES.
      * @param resolver the shared static resolver used for forced resolution.
      * @param testsFromDrain accumulator for the selected test suites.
@@ -315,7 +349,7 @@ public class PendingLibraryImpactedMethodsDrainer {
      */
     private void drainForcedSelectionsForLibrary(TrackedLibrary library,
                                                  List<PendingLibraryForcedSelection> forcedBatches,
-                                                 LibraryPublish resolved, Map<Long, String> lineBySeq,
+                                                 LibraryPublish resolved, Map<Long, LibraryPublish> publishesBySeq,
                                                  Map<String, TestSuiteTracker> testSuitesTracked,
                                                  StaticTestSelectionResolver resolver,
                                                  Set<String> testsFromDrain,
@@ -325,16 +359,16 @@ public class PendingLibraryImpactedMethodsDrainer {
 
         boolean anyDrained = false;
         for (PendingLibraryForcedSelection batch : forcedBatches) {
-            if (isFromAnotherLine(groupArtifact, batch.getPublishSeq(), lineBySeq, resolved)) {
-                drainResult.addDiscardedForcedBatch(groupArtifact, batch.getPublishSeq());
+            LibraryPublish batchPublish = publishesBySeq.get(batch.getPublishSeq());
+            if (isFromAnotherLine(batchPublish, resolved)) {
+                if (!holdOrDiscard(library, batchPublish, batch.getPublishSeq(), resolved)) {
+                    drainResult.addDiscardedForcedBatch(groupArtifact, batch.getPublishSeq());
+                }
                 continue;
             }
             if (batch.getPublishSeq() <= resolvedSeq) {
-                List<Pattern> patterns = new ArrayList<>();
-                for (String p : batch.getSuiteNamePatterns()) {
-                    patterns.add(Pattern.compile(p));
-                }
-                Set<String> forcedSuites = resolver.resolveForcedSelection(batch.getMode(), patterns, testSuitesTracked);
+                Set<String> forcedSuites = resolver.resolveForcedSelection(batch.getMode(),
+                        compilePatterns(batch.getSuiteNamePatterns()), testSuitesTracked);
                 testsFromDrain.addAll(forcedSuites);
                 drainResult.addDrainedForcedBatch(groupArtifact, batch.getPublishSeq());
                 anyDrained = true;
@@ -400,10 +434,12 @@ public class PendingLibraryImpactedMethodsDrainer {
         if (!SourceLines.matches(library.getFollowedLine(), resolvedPublish.getSourceLine())) {
             // Returned before the downgrade guard: sequences on different lines do not order
             // each other, so a lower sequence on the new line is not an older build.
-            log.warn("Library '{}' switched source line: this schema follows '{}' and the resolved build "
-                    + "(seq {}, version '{}') is from '{}'. Selecting all tests and following the new line.",
-                    groupArtifact, library.getFollowedLine(), resolvedPublish.getPublishSeq(),
-                    resolvedPublish.getPublishedVersion(), resolvedPublish.getSourceLine());
+            if (!isStampUsable(resolvedPublish, library)) {
+                log.warn("Library '{}' switched source line: this schema follows '{}' and the resolved build "
+                        + "(seq {}, version '{}') is from '{}'. Selecting all tests and following the new line.",
+                        groupArtifact, library.getFollowedLine(), resolvedPublish.getPublishSeq(),
+                        resolvedPublish.getPublishedVersion(), resolvedPublish.getSourceLine());
+            }
             return resolvedPublish;
         }
 
@@ -423,48 +459,98 @@ public class PendingLibraryImpactedMethodsDrainer {
     }
 
     /**
-     * Read the source line of each of a library's publishes, once per drain.
+     * Read a library's publishes, once per drain.
      *
      * @param dataStore the persistence layer for the ledger read.
      * @param groupArtifact the library whose ledger to read.
      * @param cache the per-drain cache, filled on first use for a library.
-     * @return the source line by publish sequence; a publish with no recorded line maps to null.
+     * @return the library's publishes by publish sequence.
      */
-    private Map<Long, String> readLineBySeq(DataStore dataStore, String groupArtifact,
-                                            Map<String, Map<Long, String>> cache) {
-        Map<Long, String> lineBySeq = cache.get(groupArtifact);
-        if (lineBySeq == null) {
-            lineBySeq = new HashMap<>();
+    private Map<Long, LibraryPublish> readPublishesBySeq(DataStore dataStore, String groupArtifact,
+                                                         Map<String, Map<Long, LibraryPublish>> cache) {
+        Map<Long, LibraryPublish> publishesBySeq = cache.get(groupArtifact);
+        if (publishesBySeq == null) {
+            publishesBySeq = new HashMap<>();
             for (LibraryPublish row : dataStore.readLibraryPublishes(groupArtifact)) {
-                lineBySeq.put(row.getPublishSeq(), row.getSourceLine());
+                publishesBySeq.put(row.getPublishSeq(), row);
             }
-            cache.put(groupArtifact, lineBySeq);
+            cache.put(groupArtifact, publishesBySeq);
         }
-        return lineBySeq;
+        return publishesBySeq;
     }
 
     /**
      * Decide whether a pending batch was published from a different source line than the build
      * the consumer resolved. Every line that publishes the library stamps every consuming schema,
-     * so such a batch is routine wherever a library has more than one line; the resolved jar does
-     * not contain its changes, so it is discarded rather than run. A batch or build with no recorded line matches any line.
+     * so such a batch is routine wherever a library has more than one line. A batch or build with
+     * no recorded line matches any line.
      *
-     * @param groupArtifact the library, for logging.
-     * @param batchSeq the pending batch's publish sequence.
-     * @param lineBySeq the source line of each of the library's publishes, by publish sequence.
+     * @param batchPublish the ledger row of the batch's publish, or null when it is not in the ledger.
      * @param resolved the ledger row of the build the consumer resolved.
-     * @return true when the batch is from another line and must be discarded.
+     * @return true when the batch is from another line than the resolved build.
      */
-    private boolean isFromAnotherLine(String groupArtifact, long batchSeq, Map<Long, String> lineBySeq,
-                                      LibraryPublish resolved) {
-        String batchLine = lineBySeq.get(batchSeq);
-        if (SourceLines.matches(batchLine, resolved.getSourceLine())) {
-            return false;
+    private boolean isFromAnotherLine(LibraryPublish batchPublish, LibraryPublish resolved) {
+        String batchLine = batchPublish != null ? batchPublish.getSourceLine() : null;
+        return !SourceLines.matches(batchLine, resolved.getSourceLine());
+    }
+
+    /**
+     * Decide what happens to a pending batch from another line than the resolved build. The
+     * resolved jar does not contain its changes, so it is not run. It is held when its build's
+     * stamp is complete against the library's current mapping baseline: the consumer may still
+     * move to that build, and then that stamp alone gives the precise selection. Otherwise it is
+     * discarded.
+     *
+     * @param library the tracked library, carrying the current mapping baseline.
+     * @param batchPublish the ledger row of the batch's publish, or null when it is not in the ledger.
+     * @param batchSeq the batch's publish sequence, for logging.
+     * @param resolved the ledger row of the build the consumer resolved.
+     * @return true when the batch is held; false when the caller must discard it.
+     */
+    private boolean holdOrDiscard(TrackedLibrary library, LibraryPublish batchPublish, long batchSeq,
+                                  LibraryPublish resolved) {
+        String batchLine = batchPublish != null ? batchPublish.getSourceLine() : null;
+        if (isStampUsable(batchPublish, library)) {
+            log.debug("Holding pending batch for library '{}' at seq {} from source line '{}' - its stamp was "
+                    + "measured from this schema's mapping baseline, so a move to that build can use it.",
+                    library.getGroupArtifact(), batchSeq, batchLine);
+            return true;
         }
         log.info("Discarding pending batch for library '{}' at seq {} - published from source line '{}', "
-                + "this consumer resolved a build from line '{}'.", groupArtifact, batchSeq, batchLine,
+                + "this consumer resolved a build from line '{}'.", library.getGroupArtifact(), batchSeq, batchLine,
                 resolved.getSourceLine());
-        return true;
+        return false;
+    }
+
+    /**
+     * Decide whether a publish's stamp can stand alone as the selection for a move to its build:
+     * it was recorded as complete against a mapping baseline (every tracked method that differs
+     * between the baseline build's source and this build's) and that baseline is still the
+     * library's. The ledger clears the record when the stamp's rows are deleted, so a usable stamp
+     * with no rows is genuinely empty. See the source-lines section of the library publish-time
+     * stamping chapter in {@code WIKI.md}.
+     *
+     * @param publish the publish's ledger row, or null when it is not in the ledger.
+     * @param library the tracked library, carrying the current mapping baseline.
+     * @return true when the publish's stamp is complete against the library's current baseline.
+     */
+    private static boolean isStampUsable(LibraryPublish publish, TrackedLibrary library) {
+        return publish != null && publish.getStampBaselineCommit() != null
+                && publish.getStampBaselineCommit().equals(library.getMappingBaselineCommit());
+    }
+
+    /**
+     * Compile a forced-selection batch's suite-name patterns.
+     *
+     * @param suiteNamePatterns the patterns as stored.
+     * @return the compiled patterns, in order.
+     */
+    private static List<Pattern> compilePatterns(List<String> suiteNamePatterns) {
+        List<Pattern> patterns = new ArrayList<>();
+        for (String pattern : suiteNamePatterns) {
+            patterns.add(Pattern.compile(pattern));
+        }
+        return patterns;
     }
 
     /**

@@ -49,6 +49,11 @@ final class TiaSchema {
     static final String COL_FOLLOWED_LINE = "followed_line";
     /** {@code tia_library_publish}: where the published build's source lives; null when unknown. */
     static final String COL_SOURCE_LINE = "source_line";
+    /**
+     * {@code tia_library_publish}: the mapping baseline commit this publish's stamp is complete
+     * against in the schema; null when the stamp is not complete against a known baseline build.
+     */
+    static final String COL_STAMP_BASELINE_COMMIT = "stamp_baseline_commit";
     static final String TABLE_TIA_LIBRARY_PUBLISH = "tia_library_publish";
     static final String COL_PUBLISH_SEQ = "publish_seq";
     static final String COL_PUBLISHED_VERSION = "published_version";

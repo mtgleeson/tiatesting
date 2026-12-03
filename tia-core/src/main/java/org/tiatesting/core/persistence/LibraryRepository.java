@@ -272,7 +272,8 @@ class LibraryRepository extends JdbcRepository {
 
     /**
      * Delete one drained publish's pending impacted-method rows on a caller-supplied connection,
-     * so the delete can join the seal transaction rather than committing on its own.
+     * so the delete can join the seal transaction rather than committing on its own. The
+     * publish's stamp baseline is cleared with them, see {@link #clearStampBaseline}.
      *
      * @param connection the connection to delete on
      * @param groupArtifact the {@code groupId:artifactId} of the library
@@ -288,7 +289,32 @@ class LibraryRepository extends JdbcRepository {
             ps.setLong(2, publishSeq);
             ps.executeUpdate();
         }
+        clearStampBaseline(connection, groupArtifact, publishSeq);
         log.debug("Deleted pending impacted methods for {} at seq {}", groupArtifact, publishSeq);
+    }
+
+    /**
+     * Clear a publish's stamp baseline once its pending batch is deleted. A recorded stamp baseline
+     * tells the drain it can take this build's stamp alone on a line switch; with the stamp rows
+     * gone the stamp would read as empty - nothing changed - so the build must no longer be
+     * trusted for that. See the source-lines section of the library publish-time stamping chapter
+     * in {@code WIKI.md}.
+     *
+     * @param connection the connection to update on, inside the caller's transaction
+     * @param groupArtifact the {@code groupId:artifactId} of the library
+     * @param publishSeq the publish sequence whose stamp baseline to clear
+     * @throws SQLException if the update fails
+     */
+    private void clearStampBaseline(Connection connection, String groupArtifact, long publishSeq)
+            throws SQLException {
+        String sql = "UPDATE " + TABLE_TIA_LIBRARY_PUBLISH + " SET " + COL_STAMP_BASELINE_COMMIT + " = NULL"
+                + " WHERE " + COL_GROUP_ARTIFACT + " = ? AND " + COL_PUBLISH_SEQ + " = ?"
+                + " AND " + COL_STAMP_BASELINE_COMMIT + " IS NOT NULL";
+        try (PreparedStatement ps = connection.prepareStatement(sql)) {
+            ps.setString(1, groupArtifact);
+            ps.setLong(2, publishSeq);
+            ps.executeUpdate();
+        }
     }
 
     /**
@@ -364,7 +390,8 @@ class LibraryRepository extends JdbcRepository {
 
     /**
      * Delete one drained publish's pending forced-selection rows on a caller-supplied connection,
-     * so the delete can join the seal transaction rather than committing on its own.
+     * so the delete can join the seal transaction rather than committing on its own. The
+     * publish's stamp baseline is cleared with them, see {@link #clearStampBaseline}.
      *
      * @param connection the connection to delete on
      * @param groupArtifact the {@code groupId:artifactId} of the library
@@ -380,6 +407,7 @@ class LibraryRepository extends JdbcRepository {
             ps.setLong(2, publishSeq);
             ps.executeUpdate();
         }
+        clearStampBaseline(connection, groupArtifact, publishSeq);
         log.debug("Deleted pending forced selections for {} at seq {}", groupArtifact, publishSeq);
     }
 
@@ -451,8 +479,8 @@ class LibraryRepository extends JdbcRepository {
             String insertSql = "INSERT INTO " + TABLE_TIA_LIBRARY_PUBLISH + " ("
                     + COL_GROUP_ARTIFACT + ", " + COL_PUBLISH_SEQ + ", " + COL_PUBLISHED_VERSION + ", "
                     + COL_JAR_HASH + ", " + COL_COMMIT_VALUE + ", " + COL_PUBLISHED_AT + ", "
-                    + COL_SOURCE_LINE + ") "
-                    + "VALUES (?, ?, ?, ?, ?, ?, ?)";
+                    + COL_SOURCE_LINE + ", " + COL_STAMP_BASELINE_COMMIT + ") "
+                    + "VALUES (?, ?, ?, ?, ?, ?, ?, ?)";
             PreparedStatement insertPs = connection.prepareStatement(insertSql);
             insertPs.setString(1, publish.getGroupArtifact());
             insertPs.setLong(2, assignedSeq);
@@ -461,6 +489,7 @@ class LibraryRepository extends JdbcRepository {
             insertPs.setString(5, publish.getCommitValue());
             insertPs.setLong(6, publish.getPublishedAt());
             insertPs.setString(7, publish.getSourceLine());
+            insertPs.setString(8, publish.getStampBaselineCommit());
             insertPs.executeUpdate();
 
             // Stamp the impacted methods against the assigned sequence in the same transaction,
@@ -673,6 +702,7 @@ class LibraryRepository extends JdbcRepository {
         publish.setCommitValue(resultSet.getString(COL_COMMIT_VALUE));
         publish.setPublishedAt(resultSet.getLong(COL_PUBLISHED_AT));
         publish.setSourceLine(resultSet.getString(COL_SOURCE_LINE));
+        publish.setStampBaselineCommit(resultSet.getString(COL_STAMP_BASELINE_COMMIT));
         return publish;
     }
 

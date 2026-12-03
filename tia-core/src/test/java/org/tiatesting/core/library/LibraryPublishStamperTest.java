@@ -103,6 +103,7 @@ class LibraryPublishStamperTest {
         assertEquals(1, dataStore.readLibraryPublishes(LIB).size());
         assertTrue(dataStore.readPendingLibraryImpactedMethods(LIB).isEmpty());
         assertEquals("head-1", dataStore.readTrackedLibraries().get(LIB).getMappingBaselineCommit());
+        assertNull(dataStore.readLibraryPublishes(LIB).get(0).getStampBaselineCommit());
     }
 
     /**
@@ -746,6 +747,7 @@ class LibraryPublishStamperTest {
         // then
         assertEquals(Collections.singletonList("//libA/releases/1.4.0/src@c140"), reader.getRequestedBaseLines());
         assertEquals(Collections.singleton(METHOD_LIB), result.getStampedMethodIds());
+        assertEquals("c140", dataStore.readLibraryPublishes(LIB).get(1).getStampBaselineCommit());
     }
 
     /**
@@ -767,6 +769,7 @@ class LibraryPublishStamperTest {
         // then
         assertTrue(reader.getRequestedBaseLines().isEmpty());
         assertEquals(Collections.singleton(METHOD_LIB), result.getStampedMethodIds());
+        assertEquals("c1", dataStore.readLibraryPublishes(LIB).get(1).getStampBaselineCommit());
     }
 
     /**
@@ -810,6 +813,7 @@ class LibraryPublishStamperTest {
         // then
         assertTrue(reader.getRequestedBaseLines().isEmpty());
         assertEquals(Collections.singleton(METHOD_LIB), result.getStampedMethodIds());
+        assertNull(dataStore.readLibraryPublishes(LIB).get(0).getStampBaselineCommit());
     }
 
     /**
@@ -834,6 +838,54 @@ class LibraryPublishStamperTest {
         // then
         assertEquals(1, reader.getRequestedBaseLines().size());
         assertEquals(Collections.singleton(METHOD_LIB), result.getStampedMethodIds());
+        assertNull(dataStore.readLibraryPublishes(LIB).get(1).getStampBaselineCommit());
+    }
+
+    /**
+     * A release whose source matches the baseline build's records an empty stamp that is still
+     * complete: the consumer can take it on a line switch and select nothing.
+     */
+    @Test
+    void identicalReleaseRecordsACompleteEmptyStamp() {
+        // given
+        TrackedLibrary lib = new TrackedLibrary(LIB, "/projects/lib", LIB_SRC_DIR);
+        lib.setMappingBaselineCommit("c140");
+        dataStore.persistTrackedLibrary(lib);
+        persistPublishOnLine("1.4.0", "c140", "//libA/releases/1.4.0/src");
+        StubVCSReader reader = new StubVCSReader("c141", diffFor(LIB_FILE_KEY))
+                .onLine("//libA/releases/1.4.1/src")
+                .fromLine("//libA/releases/1.4.0/src", Collections.<SourceFileDiffContext>emptySet());
+
+        // when
+        PublishStampResult result = stamper.stampPublish(dataStore, reader, LIB, "1.4.1", null,
+                StaticTestSelectionConfig.EMPTY, Collections.<String>emptyList(), "test");
+
+        // then
+        assertTrue(result.getStampedMethodIds().isEmpty());
+        assertTrue(dataStore.readPendingLibraryImpactedMethods(LIB).isEmpty());
+        assertEquals("c140", dataStore.readLibraryPublishes(LIB).get(1).getStampBaselineCommit());
+    }
+
+    /**
+     * A stamp trimmed by Diff 2 (a previous publish on the line after the baseline) leaves out
+     * changes an earlier stamp carries, so it is not complete against the baseline.
+     */
+    @Test
+    void stampTrimmedSinceAPreviousPublishIsNotComplete() {
+        // given
+        TrackedLibrary lib = new TrackedLibrary(LIB, "/projects/lib", LIB_SRC_DIR);
+        lib.setMappingBaselineCommit("c1");
+        dataStore.persistTrackedLibrary(lib);
+        persistPublishOnLine("1.0", "c1", "lineA");
+        persistPublishOnLine("1.1", "c2", "lineA");
+        StubVCSReader reader = new StubVCSReader("c3", diffFor(LIB_FILE_KEY)).onLine("lineA");
+
+        // when
+        stamper.stampPublish(dataStore, reader, LIB, "1.2", null,
+                StaticTestSelectionConfig.EMPTY, Collections.<String>emptyList(), "test");
+
+        // then
+        assertNull(dataStore.readLibraryPublishes(LIB).get(2).getStampBaselineCommit());
     }
 
     /**

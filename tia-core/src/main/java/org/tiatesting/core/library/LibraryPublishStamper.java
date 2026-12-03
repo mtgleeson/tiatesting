@@ -148,8 +148,12 @@ public class LibraryPublishStamper {
         List<LibraryPublish> ledger = dataStore.readLibraryPublishes(groupArtifact);
         String previousPublishCommit = resolvePreviousPublishCommit(ledger, tracked, sourceLine);
         LibraryPublish baselinePublish = findBaselinePublish(ledger, tracked.getMappingBaselineCommit(), sourceLine);
-        Set<Integer> impactedMethods = findImpactedMethodsSinceBaseline(dataStore, vcsReader, tracked,
+        ImpactedMethods impacted = findImpactedMethodsSinceBaseline(dataStore, vcsReader, tracked,
                 previousPublishCommit, publishingSourceDirs, sourceLine, baselinePublish);
+        Set<Integer> impactedMethods = impacted.methodIds;
+        if (impacted.complete) {
+            publish.setStampBaselineCommit(tracked.getMappingBaselineCommit());
+        }
         List<PendingLibraryForcedSelection> forcedSelections = evaluateForcedSelections(
                 vcsReader, tracked, previousPublishCommit, publishedVersion, staticConfig, trackedLibraries.keySet());
         long seq = dataStore.persistLibraryPublish(publish, impactedMethods, forcedSelections);
@@ -222,26 +226,31 @@ public class LibraryPublishStamper {
      * @param sourceDirs the directories to diff.
      * @param sourceLine the publishing line, or null when unknown.
      * @param baselinePublish the baseline build's ledger row, or null when unknown.
-     * @return the files changed since the baseline, without content.
+     * @return the files changed since the baseline without content, and whether the diff ran from
+     *         the baseline build's known location (same line, or paired by location).
      */
-    private Set<SourceFileDiffContext> diffSinceBaseline(VCSReader vcsReader, TrackedLibrary tracked,
-                                                         List<String> sourceDirs, String sourceLine,
-                                                         LibraryPublish baselinePublish) {
+    private BaselineDiff diffSinceBaseline(VCSReader vcsReader, TrackedLibrary tracked,
+                                           List<String> sourceDirs, String sourceLine,
+                                           LibraryPublish baselinePublish) {
         String baseline = tracked.getMappingBaselineCommit();
         String baselineLine = baselinePublish != null ? baselinePublish.getSourceLine() : null;
-        if (baselineLine != null && sourceLine != null && !baselineLine.equals(sourceLine)) {
+        boolean lineKnown = baselineLine != null && sourceLine != null;
+        if (lineKnown && !baselineLine.equals(sourceLine)) {
             Set<SourceFileDiffContext> diffs = vcsReader.getDiffFilesFromLine(baselineLine, baseline, sourceDirs);
             if (diffs != null) {
                 log.info("Library '{}' baseline build (seq {}) was published from source line '{}'; diffed it "
                         + "against line '{}' by location.", tracked.getGroupArtifact(),
                         baselinePublish.getPublishSeq(), baselineLine, sourceLine);
-                return diffs;
+                return new BaselineDiff(diffs, true);
             }
             log.info("Library '{}' baseline build (seq {}) was published from source line '{}', which cannot be "
                     + "paired with line '{}'; diffing from the baseline commit instead.", tracked.getGroupArtifact(),
                     baselinePublish.getPublishSeq(), baselineLine, sourceLine);
+            return new BaselineDiff(vcsReader.getDiffFiles(baseline, sourceDirs, Collections.emptyList(), false),
+                    false);
         }
-        return vcsReader.getDiffFiles(baseline, sourceDirs, Collections.emptyList(), false);
+        return new BaselineDiff(vcsReader.getDiffFiles(baseline, sourceDirs, Collections.emptyList(), false),
+                lineKnown);
     }
 
     /**
@@ -262,10 +271,11 @@ public class LibraryPublishStamper {
      * @param sourceLine the publishing line, or null when unknown.
      * @param baselinePublish the ledger row of the build the mapping baseline was published at, or
      *                        null when unknown; names where the baseline's source lived for Diff 1.
-     * @return the impacted tracked method ids; empty when nothing changed since the previous
-     *         publish or nothing is tracked.
+     * @return the impacted tracked method ids (empty when nothing changed since the previous
+     *         publish or nothing is tracked), and whether they are complete against the baseline:
+     *         Diff 1 ran from the baseline build's known location and Diff 2 trimmed nothing.
      */
-    private Set<Integer> findImpactedMethodsSinceBaseline(DataStore dataStore, VCSReader vcsReader,
+    private ImpactedMethods findImpactedMethodsSinceBaseline(DataStore dataStore, VCSReader vcsReader,
                                                           TrackedLibrary tracked, String previousPublishCommit,
                                                           List<String> publishingSourceDirs, String sourceLine,
                                                           LibraryPublish baselinePublish) {
@@ -273,34 +283,74 @@ public class LibraryPublishStamper {
         if (sourceDirs.isEmpty()) {
             log.warn("Library '{}' has no source dirs in the publishing build and no source dirs or project dir "
                     + "recorded - cannot diff, stamping nothing.", tracked.getGroupArtifact());
-            return Collections.emptySet();
+            return new ImpactedMethods(Collections.<Integer>emptySet(), false);
         }
 
         String baseline = tracked.getMappingBaselineCommit();
-        Set<SourceFileDiffContext> diffs = diffSinceBaseline(vcsReader, tracked, sourceDirs, sourceLine,
-                baselinePublish);
+        BaselineDiff baselineDiff = diffSinceBaseline(vcsReader, tracked, sourceDirs, sourceLine, baselinePublish);
+        boolean complete = baselineDiff.fromKnownLocation
+                && (previousPublishCommit == null || previousPublishCommit.equals(baseline));
         List<SourceFileDiffContext> modified = fileImpactAnalyzer
-                .groupImpactedTestFiles(diffs, Collections.emptyList())
+                .groupImpactedTestFiles(baselineDiff.diffs, Collections.emptyList())
                 .get(FileImpactAnalyzer.SOURCE_FILE_MODIFIED);
         if (modified.isEmpty()) {
-            return Collections.emptySet();
+            return new ImpactedMethods(Collections.<Integer>emptySet(), complete);
         }
 
         modified = restrictToFilesChangedSincePreviousPublish(vcsReader, tracked, previousPublishCommit,
                 modified, sourceDirs);
         if (modified.isEmpty()) {
-            return Collections.emptySet();
+            return new ImpactedMethods(Collections.<Integer>emptySet(), complete);
         }
 
         Map<String, Map<Integer, MethodImpactTracker>> methodsTrackedByFile =
                 loadMethodsTrackedForDiffs(dataStore, modified, sourceDirs);
         List<SourceFileDiffContext> trackedDiffs = filterToTrackedFiles(modified, methodsTrackedByFile, sourceDirs);
         if (trackedDiffs.isEmpty()) {
-            return Collections.emptySet();
+            return new ImpactedMethods(Collections.<Integer>emptySet(), complete);
         }
 
         vcsReader.loadContentForDiffs(trackedDiffs, baseline, false);
-        return fileImpactAnalyzer.getMethodsForFilesChanged(trackedDiffs, methodsTrackedByFile, sourceDirs);
+        return new ImpactedMethods(
+                fileImpactAnalyzer.getMethodsForFilesChanged(trackedDiffs, methodsTrackedByFile, sourceDirs),
+                complete);
+    }
+
+    /** Diff 1's changed files, and whether it ran from the baseline build's known source location. */
+    private static final class BaselineDiff {
+        private final Set<SourceFileDiffContext> diffs;
+        private final boolean fromKnownLocation;
+
+        /**
+         * Hold one Diff 1 result.
+         *
+         * @param diffs the files changed since the baseline, without content
+         * @param fromKnownLocation whether the diff ran from the baseline build's known location
+         */
+        private BaselineDiff(Set<SourceFileDiffContext> diffs, boolean fromKnownLocation) {
+            this.diffs = diffs;
+            this.fromKnownLocation = fromKnownLocation;
+        }
+    }
+
+    /**
+     * The methods a publish stamps, and whether they are complete against the mapping baseline:
+     * every tracked method that differs between the baseline build's source and this build's.
+     */
+    private static final class ImpactedMethods {
+        private final Set<Integer> methodIds;
+        private final boolean complete;
+
+        /**
+         * Hold one publish's impacted methods.
+         *
+         * @param methodIds the impacted tracked method ids
+         * @param complete whether they are complete against the mapping baseline
+         */
+        private ImpactedMethods(Set<Integer> methodIds, boolean complete) {
+            this.methodIds = methodIds;
+            this.complete = complete;
+        }
     }
 
     /**

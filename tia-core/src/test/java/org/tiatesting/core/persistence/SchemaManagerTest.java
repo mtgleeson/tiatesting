@@ -616,6 +616,54 @@ class SchemaManagerTest {
         }
     }
 
+    /**
+     * An existing DB whose ledger predates the stamp baseline column gets it added once, by the
+     * first JVM to make contact; the existing ledger row holds no stamp baseline.
+     *
+     * @param dir the database directory
+     * @throws Exception if the database work fails
+     */
+    @Test
+    void existingDbMissingTheStampBaselineColumnGetsItAddedOnce(@TempDir Path dir) throws Exception {
+        // given
+        H2ConnectionProvider provider = new H2ConnectionProvider(H2ConnectionSettings.embedded(dir.toString()));
+        try (Connection connection = provider.get()) {
+            new SchemaManager(new H2Dialect(), opening(provider, new AtomicInteger()), provider.jdbcUrl())
+                    .ensureSchema(connection);
+            try (Statement statement = connection.createStatement()) {
+                statement.execute("ALTER TABLE " + TiaSchema.TABLE_TIA_LIBRARY_PUBLISH
+                        + " DROP COLUMN " + TiaSchema.COL_STAMP_BASELINE_COMMIT);
+                statement.execute("INSERT INTO " + TiaSchema.TABLE_TIA_LIBRARY + " ("
+                        + TiaSchema.COL_GROUP_ARTIFACT + ") VALUES ('com.example:lib')");
+                statement.execute("INSERT INTO " + TiaSchema.TABLE_TIA_LIBRARY_PUBLISH + " ("
+                        + TiaSchema.COL_GROUP_ARTIFACT + ", " + TiaSchema.COL_PUBLISH_SEQ + ", "
+                        + TiaSchema.COL_PUBLISHED_VERSION + ", " + TiaSchema.COL_PUBLISHED_AT
+                        + ") VALUES ('com.example:lib', 1, '1.0', 1)");
+            }
+
+            // when
+            AtomicInteger openedByFirst = new AtomicInteger();
+            boolean existed = new SchemaManager(new H2Dialect(), opening(provider, openedByFirst), provider.jdbcUrl())
+                    .ensureSchema(connection);
+            AtomicInteger openedBySecond = new AtomicInteger();
+            new SchemaManager(new H2Dialect(), opening(provider, openedBySecond), provider.jdbcUrl())
+                    .ensureSchema(connection);
+
+            // then
+            assertTrue(existed);
+            assertEquals(1, openedByFirst.get());
+            assertEquals(0, openedBySecond.get());
+            try (Statement statement = connection.createStatement();
+                 ResultSet resultSet = statement.executeQuery("SELECT " + TiaSchema.COL_STAMP_BASELINE_COMMIT
+                         + " FROM " + TiaSchema.TABLE_TIA_LIBRARY_PUBLISH)) {
+                assertTrue(resultSet.next());
+                assertNull(resultSet.getString(1));
+            }
+        } finally {
+            provider.close();
+        }
+    }
+
     @Test
     void existingDbMissingTheLibraryLineColumnsGetsThemAddedOnce(@TempDir Path dir) throws Exception {
         // given an existing DB whose library tables predate the line columns and hold one library

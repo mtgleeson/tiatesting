@@ -2,12 +2,17 @@ package org.tiatesting.core.persistence;
 
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
+import org.tiatesting.core.model.LibraryPublish;
+import org.tiatesting.core.model.PendingLibraryForcedSelection;
 import org.tiatesting.core.model.TrackedLibrary;
 
 import java.nio.file.Path;
+import java.util.Collections;
+import java.util.List;
 import java.util.Map;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
@@ -45,5 +50,46 @@ class LibraryRepositoryTest {
             assertEquals("/projects/widget", beforeDelete.get("com.acme:widget").getProjectDir());
             assertTrue(afterDelete.isEmpty());
         }
+    }
+
+    /**
+     * Deleting a publish's pending stamp clears that publish's stamp baseline, so a later line
+     * switch cannot mistake the missing rows for an empty stamp; other publishes keep theirs.
+     *
+     * @param dir the database directory
+     */
+    @Test
+    void deletingAPendingStampClearsThatPublishsStampBaseline(@TempDir Path dir) {
+        try (H2RepositoryFixture db = new H2RepositoryFixture(dir).withSchema()) {
+            // given
+            LibraryRepository repository = new LibraryRepository(db.dialect, db.connections, db.schemaManager);
+            repository.persistTrackedLibrary(new TrackedLibrary("com.acme:widget", "/projects/widget", "src/main/java"));
+            long first = repository.persistLibraryPublish(publishMeasuredFrom("1.4.1", "c141", "c140"),
+                    Collections.singleton(7), Collections.<PendingLibraryForcedSelection>emptyList());
+            repository.persistLibraryPublish(publishMeasuredFrom("1.4.2", "c142", "c140"),
+                    Collections.singleton(8), Collections.<PendingLibraryForcedSelection>emptyList());
+
+            // when
+            repository.deletePendingLibraryImpactedMethods("com.acme:widget", first);
+
+            // then
+            List<LibraryPublish> ledger = repository.readLibraryPublishes("com.acme:widget");
+            assertNull(ledger.get(0).getStampBaselineCommit());
+            assertEquals("c140", ledger.get(1).getStampBaselineCommit());
+        }
+    }
+
+    /**
+     * Build a ledger row whose stamp is complete against a baseline.
+     *
+     * @param version the published version
+     * @param commit the publish commit
+     * @param stampBaseline the baseline the stamp was measured from
+     * @return the publish
+     */
+    private static LibraryPublish publishMeasuredFrom(String version, String commit, String stampBaseline) {
+        LibraryPublish publish = new LibraryPublish("com.acme:widget", version, null, commit, 1L);
+        publish.setStampBaselineCommit(stampBaseline);
+        return publish;
     }
 }

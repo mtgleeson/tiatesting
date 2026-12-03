@@ -68,7 +68,8 @@ class SchemaManager {
      * {@link #dropGroupCounterColumns()} - the TEMPORARY updates-mapping column add - see {@link
      * #addUpdatesMappingColumn()} - the TEMPORARY coverage-failure column add - see {@link
      * #addCoverageFailureColumn()} - the TEMPORARY library line columns add - see {@link
-     * #addLibraryLineColumns()} - and the TEMPORARY narrow column widening - see {@link
+     * #addLibraryLineColumns()} - the TEMPORARY stamp baseline column add - see {@link
+     * #addStampBaselineColumn()} - and the TEMPORARY narrow column widening - see {@link
      * #widenNarrowColumns()}.
      *
      * @param connection the connection to check on
@@ -105,6 +106,9 @@ class SchemaManager {
         }
         if (dbExisted && lacksColumn(connection, TABLE_TIA_LIBRARY_PUBLISH, COL_SOURCE_LINE)) {
             addLibraryLineColumns();
+        }
+        if (dbExisted && lacksColumn(connection, TABLE_TIA_LIBRARY_PUBLISH, COL_STAMP_BASELINE_COMMIT)) {
+            addStampBaselineColumn();
         }
         if (dbExisted && hasNarrowColumn(connection)) {
             widenNarrowColumns();
@@ -740,6 +744,7 @@ class SchemaManager {
                 + COL_JAR_HASH + " VARCHAR(128), "
                 + COL_COMMIT_VALUE + " VARCHAR(128), "
                 + COL_SOURCE_LINE + " VARCHAR(2000), "
+                + COL_STAMP_BASELINE_COMMIT + " VARCHAR(128), "
                 + COL_PUBLISHED_AT + " BIGINT NOT NULL, "
                 + "PRIMARY KEY (" + COL_GROUP_ARTIFACT + ", " + COL_PUBLISH_SEQ + "), "
                 + "FOREIGN KEY (" + COL_GROUP_ARTIFACT + ") REFERENCES " + TABLE_TIA_LIBRARY + "(" + COL_GROUP_ARTIFACT + ") ON DELETE CASCADE)";
@@ -887,6 +892,30 @@ class SchemaManager {
                     + COL_FOLLOWED_LINE + " VARCHAR(2000)");
             statement.execute("ALTER TABLE " + TABLE_TIA_LIBRARY_PUBLISH + " ADD COLUMN IF NOT EXISTS "
                     + COL_SOURCE_LINE + " VARCHAR(2000)");
+        } catch (SQLException e) {
+            throw new TiaPersistenceException(e);
+        }
+    }
+
+    /**
+     * TEMPORARY one-off migration: add the {@code stamp_baseline_commit} column to a {@code
+     * tia_library_publish} table created before it existed. Existing rows get NULL, so no earlier
+     * publish's stamp is trusted on a line switch and those switches select every suite, as before.
+     * Remove this method and its call in {@link #ensureSchema} once the shared database has been
+     * migrated - Tia otherwise has no migrations (see the class javadoc).
+     *
+     * <p>Runs on a fresh connection, like {@link #createTiaDB()}, so the DDL (which H2 commits
+     * implicitly) never touches a caller's transaction. {@code IF NOT EXISTS} makes two JVMs
+     * migrating the same schema at once harmless.
+     *
+     * @throws TiaPersistenceException if the statement fails
+     */
+    private void addStampBaselineColumn() {
+        log.info("Adding the {} column to {} at {}", COL_STAMP_BASELINE_COMMIT, TABLE_TIA_LIBRARY_PUBLISH, jdbcUrl);
+        try (Connection connection = connections.get();
+             Statement statement = connection.createStatement()) {
+            statement.execute("ALTER TABLE " + TABLE_TIA_LIBRARY_PUBLISH + " ADD COLUMN IF NOT EXISTS "
+                    + COL_STAMP_BASELINE_COMMIT + " VARCHAR(128)");
         } catch (SQLException e) {
             throw new TiaPersistenceException(e);
         }
