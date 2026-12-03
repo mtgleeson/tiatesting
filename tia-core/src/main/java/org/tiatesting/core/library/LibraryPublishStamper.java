@@ -145,9 +145,11 @@ public class LibraryPublishStamper {
                     Collections.<PendingLibraryForcedSelection>emptyList());
         }
 
-        String previousPublishCommit = resolvePreviousPublishCommit(dataStore, groupArtifact, tracked, sourceLine);
+        List<LibraryPublish> ledger = dataStore.readLibraryPublishes(groupArtifact);
+        String previousPublishCommit = resolvePreviousPublishCommit(ledger, tracked, sourceLine);
+        LibraryPublish baselinePublish = findBaselinePublish(ledger, tracked.getMappingBaselineCommit(), sourceLine);
         Set<Integer> impactedMethods = findImpactedMethodsSinceBaseline(dataStore, vcsReader, tracked,
-                previousPublishCommit, publishingSourceDirs);
+                previousPublishCommit, publishingSourceDirs, sourceLine, baselinePublish);
         List<PendingLibraryForcedSelection> forcedSelections = evaluateForcedSelections(
                 vcsReader, tracked, previousPublishCommit, publishedVersion, staticConfig, trackedLibraries.keySet());
         long seq = dataStore.persistLibraryPublish(publish, impactedMethods, forcedSelections);
@@ -163,21 +165,83 @@ public class LibraryPublishStamper {
      * edits. When the line has no earlier publish it falls back to the mapping baseline, which
      * makes the filter a no-op.
      *
-     * @param dataStore the data store to read the publish ledger from.
-     * @param groupArtifact the {@code groupId:artifactId} of the library being published.
+     * @param ledger the library's publish ledger in this schema, in sequence order.
      * @param tracked the tracked library, used for the baseline fallback.
      * @param sourceLine the publishing line, or null when unknown (matches every row).
      * @return the previous same-line publish's commit, or the mapping baseline when there is none.
      */
-    private String resolvePreviousPublishCommit(DataStore dataStore, String groupArtifact, TrackedLibrary tracked,
+    private String resolvePreviousPublishCommit(List<LibraryPublish> ledger, TrackedLibrary tracked,
                                                 String sourceLine) {
-        List<LibraryPublish> ledger = dataStore.readLibraryPublishes(groupArtifact);
         for (int i = ledger.size() - 1; i >= 0; i--) {
             if (SourceLines.matches(ledger.get(i).getSourceLine(), sourceLine)) {
                 return ledger.get(i).getCommitValue();
             }
         }
         return tracked.getMappingBaselineCommit();
+    }
+
+    /**
+     * Find the ledger row of the build the mapping baseline was published at, so Diff 1 knows where
+     * the baseline's source lived. Several rows can share a commit (two lines published from one
+     * changelist, or a re-publish); a row on the publishing line is preferred, then the highest
+     * sequence.
+     *
+     * @param ledger the library's publish ledger in this schema, in sequence order.
+     * @param baselineCommit the library's mapping baseline commit.
+     * @param sourceLine the publishing line, or null when unknown.
+     * @return the baseline build's ledger row, or null when no publish was made at the baseline
+     *         commit (a baseline taken from a consumer's sealed commit, for example).
+     */
+    private static LibraryPublish findBaselinePublish(List<LibraryPublish> ledger, String baselineCommit,
+                                              String sourceLine) {
+        LibraryPublish found = null;
+        for (int i = ledger.size() - 1; i >= 0; i--) {
+            LibraryPublish row = ledger.get(i);
+            if (baselineCommit == null || !baselineCommit.equals(row.getCommitValue())) {
+                continue;
+            }
+            if (sourceLine != null && sourceLine.equals(row.getSourceLine())) {
+                return row;
+            }
+            if (found == null) {
+                found = row;
+            }
+        }
+        return found;
+    }
+
+    /**
+     * Run Diff 1, from the mapping baseline to HEAD. When the baseline build was published from
+     * another source line - the previous release's own release branch, for example - the diff
+     * compares the two locations' content, since the current location may not have existed at
+     * the baseline. Otherwise, or when the VCS cannot pair the two locations, it is the ordinary
+     * diff from the baseline commit.
+     *
+     * @param vcsReader the VCS reader used to diff.
+     * @param tracked the tracked library whose baseline drives the diff.
+     * @param sourceDirs the directories to diff.
+     * @param sourceLine the publishing line, or null when unknown.
+     * @param baselinePublish the baseline build's ledger row, or null when unknown.
+     * @return the files changed since the baseline, without content.
+     */
+    private Set<SourceFileDiffContext> diffSinceBaseline(VCSReader vcsReader, TrackedLibrary tracked,
+                                                         List<String> sourceDirs, String sourceLine,
+                                                         LibraryPublish baselinePublish) {
+        String baseline = tracked.getMappingBaselineCommit();
+        String baselineLine = baselinePublish != null ? baselinePublish.getSourceLine() : null;
+        if (baselineLine != null && sourceLine != null && !baselineLine.equals(sourceLine)) {
+            Set<SourceFileDiffContext> diffs = vcsReader.getDiffFilesFromLine(baselineLine, baseline, sourceDirs);
+            if (diffs != null) {
+                log.info("Library '{}' baseline build (seq {}) was published from source line '{}'; diffed it "
+                        + "against line '{}' by location.", tracked.getGroupArtifact(),
+                        baselinePublish.getPublishSeq(), baselineLine, sourceLine);
+                return diffs;
+            }
+            log.info("Library '{}' baseline build (seq {}) was published from source line '{}', which cannot be "
+                    + "paired with line '{}'; diffing from the baseline commit instead.", tracked.getGroupArtifact(),
+                    baselinePublish.getPublishSeq(), baselineLine, sourceLine);
+        }
+        return vcsReader.getDiffFiles(baseline, sourceDirs, Collections.emptyList(), false);
     }
 
     /**
@@ -195,12 +259,16 @@ public class LibraryPublishStamper {
      * @param previousPublishCommit the commit of the previous publish, driving the Diff 2 filter.
      * @param publishingSourceDirs the publishing module's own source roots; preferred over the
      *                             tracked library's recorded dirs when non-empty.
+     * @param sourceLine the publishing line, or null when unknown.
+     * @param baselinePublish the ledger row of the build the mapping baseline was published at, or
+     *                        null when unknown; names where the baseline's source lived for Diff 1.
      * @return the impacted tracked method ids; empty when nothing changed since the previous
      *         publish or nothing is tracked.
      */
     private Set<Integer> findImpactedMethodsSinceBaseline(DataStore dataStore, VCSReader vcsReader,
                                                           TrackedLibrary tracked, String previousPublishCommit,
-                                                          List<String> publishingSourceDirs) {
+                                                          List<String> publishingSourceDirs, String sourceLine,
+                                                          LibraryPublish baselinePublish) {
         List<String> sourceDirs = resolveLibrarySourceDirs(tracked, publishingSourceDirs);
         if (sourceDirs.isEmpty()) {
             log.warn("Library '{}' has no source dirs in the publishing build and no source dirs or project dir "
@@ -209,8 +277,8 @@ public class LibraryPublishStamper {
         }
 
         String baseline = tracked.getMappingBaselineCommit();
-        Set<SourceFileDiffContext> diffs = vcsReader.getDiffFiles(baseline, sourceDirs,
-                Collections.emptyList(), false);
+        Set<SourceFileDiffContext> diffs = diffSinceBaseline(vcsReader, tracked, sourceDirs, sourceLine,
+                baselinePublish);
         List<SourceFileDiffContext> modified = fileImpactAnalyzer
                 .groupImpactedTestFiles(diffs, Collections.emptyList())
                 .get(FileImpactAnalyzer.SOURCE_FILE_MODIFIED);

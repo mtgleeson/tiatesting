@@ -3,6 +3,7 @@ package org.tiatesting.core.vcs;
 import org.tiatesting.core.diff.SourceFileDiffContext;
 
 import java.util.Collection;
+import java.util.Collections;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -59,6 +60,31 @@ public interface VCSReader {
      */
     Set<SourceFileDiffContext> getDiffFiles(final String baseChangeNum, final List<String> sourceFilesDirs,
                                             final List<String> testFilesDirs, final boolean checkLocalChanges);
+
+    /**
+     * Find the source files that differ between a build published from another source location and
+     * the workspace head - the publish diff of a library whose mapping baseline build came from a
+     * different source line, such as the previous release's own release branch. Like
+     * {@link #getDiffFiles} the contexts carry no content; a context whose "before" side lives at
+     * the base location has its {@code originalVcsFetchKey} set, so {@link #loadContentForDiffs}
+     * reads each side from where it lives.
+     *
+     * <p>Called once per library publish whose baseline build was published from another line,
+     * never on the select-tests path. The default is the answer for a VCS whose diff is already
+     * independent of where the source lives (Git diffs one commit's tree against another's): the
+     * ordinary diff from {@code baseCommit}. A VCS whose diff follows a location's history
+     * (Perforce depot paths) overrides this with a content comparison between the two locations.
+     *
+     * @param baseLine the source line the baseline build was published from, as its ledger row records it
+     * @param baseCommit the commit the baseline build was published at
+     * @param sourceFilesDirs the publishing module's source directories
+     * @return the differing files without content, or null when the base location cannot be paired
+     *         with the current one, in which case the caller must not trust the result as complete
+     */
+    default Set<SourceFileDiffContext> getDiffFilesFromLine(final String baseLine, final String baseCommit,
+                                                            final List<String> sourceFilesDirs) {
+        return getDiffFiles(baseCommit, sourceFilesDirs, Collections.<String>emptyList(), false);
+    }
 
     /**
      * Load the before/after file content onto the given diff contexts (produced by

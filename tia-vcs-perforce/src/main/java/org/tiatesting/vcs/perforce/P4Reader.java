@@ -56,6 +56,25 @@ public class P4Reader implements VCSReader {
         return p4DiffAnalyzer.getDiffFiles(p4Context, baseChangeNum, sourceAndTestFilesDir, checkLocalChanges);
     }
 
+    /**
+     * {@inheritDoc}
+     *
+     * <p>Compares the baseline build's depot roots with the current ones by content
+     * ({@code p4 diff2 -q}, one call per source root): a release branch created after the baseline
+     * has no history at the baseline changelist, so the changelist-range diff would report every
+     * file as added.
+     *
+     * @param baseLine the source line the baseline build was published from
+     * @param baseCommit the changelist the baseline build was published at
+     * @param sourceFilesDirs the publishing module's source directories
+     * @return the differing files without content, or null when the locations cannot be paired
+     */
+    @Override
+    public Set<SourceFileDiffContext> getDiffFilesFromLine(final String baseLine, final String baseCommit,
+                                                           final List<String> sourceFilesDirs) {
+        return p4DiffAnalyzer.getDiffFilesFromLine(p4Context, baseLine, baseCommit, sourceFilesDirs);
+    }
+
     @Override
     public void loadContentForDiffs(final Collection<SourceFileDiffContext> diffs, final String baseChangeNum,
                                     final boolean checkLocalChanges) {

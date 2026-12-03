@@ -112,6 +112,28 @@ final class PublishScopedVCSReader implements VCSReader {
     }
 
     /**
+     * Return the diff from a build published at another source location, asking the wrapped reader
+     * once per distinct question. The returned set is shared and read-only; a null answer (the
+     * locations cannot be paired) is cached too.
+     *
+     * @param baseLine the source line the baseline build was published from
+     * @param baseCommit the commit the baseline build was published at
+     * @param sourceFilesDirs the source directories to diff
+     * @return the changed files shared with every caller asking the same question, or null when
+     *         the wrapped reader cannot pair the locations
+     */
+    @Override
+    public Set<SourceFileDiffContext> getDiffFilesFromLine(final String baseLine, final String baseCommit,
+                                                           final List<String> sourceFilesDirs) {
+        List<Object> key = key("fromLine", baseLine, baseCommit, copy(sourceFilesDirs));
+        if (!diffFiles.containsKey(key)) {
+            Set<SourceFileDiffContext> diffs = delegate.getDiffFilesFromLine(baseLine, baseCommit, sourceFilesDirs);
+            diffFiles.put(key, diffs == null ? null : Collections.unmodifiableSet(diffs));
+        }
+        return diffFiles.get(key);
+    }
+
+    /**
      * Load the content of the given diffs, passing to the wrapped reader only those whose content
      * was not already loaded against the same base. A diff from a cached {@link #getDiffFiles} is
      * the same object for every schema, so its content is fetched once.

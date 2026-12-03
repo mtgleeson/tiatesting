@@ -42,6 +42,14 @@ public class SourceFileDiffContext {
     String vcsFetchKey;
 
     /**
+     * The VCS-native handle to fetch this file's "before" content from, when it lives somewhere
+     * else than the "after" content - a library publish diffed against a build released from
+     * another depot path. Null when both sides share {@link #vcsFetchKey}. Excluded from
+     * {@link #equals}/{@link #hashCode} as it is populated post-construction.
+     */
+    String originalVcsFetchKey;
+
+    /**
      * The local filesystem path to read this file's "new" content from in local-changes mode.
      * Only populated by the Perforce reader (whose depot-path fetch key can't be turned back
      * into a workspace path without a {@code p4 where} round-trip); the Git reader derives the
@@ -94,6 +102,27 @@ public class SourceFileDiffContext {
 
     public void setVcsFetchKey(String vcsFetchKey) {
         this.vcsFetchKey = vcsFetchKey;
+    }
+
+    /**
+     * Name the handle to fetch this file's "before" content from. A diff between two source
+     * locations reads its original side from the base location; any other diff reads both sides
+     * through the same handle.
+     *
+     * @return the original-side fetch key when one was set, otherwise {@link #getVcsFetchKey()}
+     */
+    public String getOriginalVcsFetchKey() {
+        return originalVcsFetchKey != null ? originalVcsFetchKey : vcsFetchKey;
+    }
+
+    /**
+     * Set the handle to fetch this file's "before" content from, for a diff whose original side
+     * lives at another source location than its new side.
+     *
+     * @param originalVcsFetchKey the original-side fetch key, or null to use {@link #getVcsFetchKey()}
+     */
+    public void setOriginalVcsFetchKey(String originalVcsFetchKey) {
+        this.originalVcsFetchKey = originalVcsFetchKey;
     }
 
     public String getLocalContentPath() {

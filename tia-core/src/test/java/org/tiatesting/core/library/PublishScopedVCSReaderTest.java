@@ -102,6 +102,31 @@ class PublishScopedVCSReaderTest {
         assertEquals(1, vcs.sourceLineReads);
     }
 
+    /**
+     * A diff from a baseline build on another line is asked of the VCS once per line and commit,
+     * including an unpairable answer, and a different baseline line is asked afresh.
+     */
+    @Test
+    void theDiffFromAnotherLineIsReadOncePerLineAndCommit() {
+        // given
+        CountingVCSReader vcs = new CountingVCSReader();
+        vcs.unpairableLine = "//libA/releases/1.3.0/src";
+        PublishScopedVCSReader reader = new PublishScopedVCSReader(vcs);
+
+        // when
+        Set<SourceFileDiffContext> first = reader.getDiffFilesFromLine("//libA/releases/1.4.0/src", "c140", DIRS);
+        Set<SourceFileDiffContext> second = reader.getDiffFilesFromLine("//libA/releases/1.4.0/src", "c140",
+                new ArrayList<>(DIRS));
+        for (int i = 0; i < 2; i++) {
+            assertNull(reader.getDiffFilesFromLine("//libA/releases/1.3.0/src", "c130", DIRS));
+        }
+
+        // then
+        assertEquals(Arrays.asList("//libA/releases/1.4.0/src@c140", "//libA/releases/1.3.0/src@c130"),
+                vcs.fromLineReads);
+        assertSame(first, second);
+    }
+
     @Test
     void closingLeavesTheOwnersReaderOpen() {
         // given a reader over a VCS reader the publishing build owns
@@ -124,6 +149,8 @@ class PublishScopedVCSReaderTest {
         private int sourceLineReads;
         private String line = "main";
         private boolean closed;
+        private final List<String> fromLineReads = new ArrayList<>();
+        private String unpairableLine;
 
         @Override public String getBranchName() { return "main"; }
 
@@ -139,6 +166,17 @@ class PublishScopedVCSReaderTest {
         public Set<SourceFileDiffContext> getDiffFiles(String baseChangeNum, List<String> sourceFilesDirs,
                                                        List<String> testFilesDirs, boolean checkLocalChanges) {
             diffBases.add(baseChangeNum);
+            return new HashSet<>(Collections.singletonList(
+                    new SourceFileDiffContext("A.java", "A.java", ChangeType.MODIFY)));
+        }
+
+        @Override
+        public Set<SourceFileDiffContext> getDiffFilesFromLine(String baseLine, String baseCommit,
+                                                               List<String> sourceFilesDirs) {
+            fromLineReads.add(baseLine + "@" + baseCommit);
+            if (baseLine.equals(unpairableLine)) {
+                return null;
+            }
             return new HashSet<>(Collections.singletonList(
                     new SourceFileDiffContext("A.java", "A.java", ChangeType.MODIFY)));
         }

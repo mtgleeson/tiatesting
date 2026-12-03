@@ -722,6 +722,121 @@ class LibraryPublishStamperTest {
     }
 
     /**
+     * A baseline build published from another line - the previous release's own release branch -
+     * is diffed against this publish by location. The commit diff sees nothing it can use (on
+     * Perforce every file on a new release branch reads as added), so only the location diff
+     * finds the changed method.
+     */
+    @Test
+    void baselineBuildFromAnotherLineIsDiffedByLocation() {
+        // given
+        TrackedLibrary lib = new TrackedLibrary(LIB, "/projects/lib", LIB_SRC_DIR);
+        lib.setMappingBaselineCommit("c140");
+        dataStore.persistTrackedLibrary(lib);
+        persistPublishOnLine("1.4.0", "c140", "//libA/releases/1.4.0/src");
+        StubVCSReader reader = new StubVCSReader("c141", Collections.<SourceFileDiffContext>emptySet(),
+                Collections.<String, Set<SourceFileDiffContext>>emptyMap())
+                .onLine("//libA/releases/1.4.1/src")
+                .fromLine("//libA/releases/1.4.0/src", Collections.singleton(diffFor(LIB_FILE_KEY)));
+
+        // when
+        PublishStampResult result = stamper.stampPublish(dataStore, reader, LIB, "1.4.1", null,
+                StaticTestSelectionConfig.EMPTY, Collections.<String>emptyList(), "test");
+
+        // then
+        assertEquals(Collections.singletonList("//libA/releases/1.4.0/src@c140"), reader.getRequestedBaseLines());
+        assertEquals(Collections.singleton(METHOD_LIB), result.getStampedMethodIds());
+    }
+
+    /**
+     * A baseline build on the publishing line is diffed from its commit, as before.
+     */
+    @Test
+    void baselineBuildOnThePublishingLineIsDiffedFromItsCommit() {
+        // given
+        TrackedLibrary lib = new TrackedLibrary(LIB, "/projects/lib", LIB_SRC_DIR);
+        lib.setMappingBaselineCommit("c1");
+        dataStore.persistTrackedLibrary(lib);
+        persistPublishOnLine("1.0", "c1", "lineA");
+        StubVCSReader reader = new StubVCSReader("c2", diffFor(LIB_FILE_KEY)).onLine("lineA");
+
+        // when
+        PublishStampResult result = stamper.stampPublish(dataStore, reader, LIB, "1.1", null,
+                StaticTestSelectionConfig.EMPTY, Collections.<String>emptyList(), "test");
+
+        // then
+        assertTrue(reader.getRequestedBaseLines().isEmpty());
+        assertEquals(Collections.singleton(METHOD_LIB), result.getStampedMethodIds());
+    }
+
+    /**
+     * When two builds were published at the baseline commit, the one on the publishing line names
+     * where the baseline's source lived, so no location diff is needed.
+     */
+    @Test
+    void baselineBuildOnThePublishingLineIsPreferredAtASharedCommit() {
+        // given
+        TrackedLibrary lib = new TrackedLibrary(LIB, "/projects/lib", LIB_SRC_DIR);
+        lib.setMappingBaselineCommit("c1");
+        dataStore.persistTrackedLibrary(lib);
+        persistPublishOnLine("1.0", "c1", "lineA");
+        persistPublishOnLine("2.0", "c1", "lineB");
+        StubVCSReader reader = new StubVCSReader("c2", diffFor(LIB_FILE_KEY)).onLine("lineA");
+
+        // when
+        stamper.stampPublish(dataStore, reader, LIB, "1.1", null,
+                StaticTestSelectionConfig.EMPTY, Collections.<String>emptyList(), "test");
+
+        // then
+        assertTrue(reader.getRequestedBaseLines().isEmpty());
+    }
+
+    /**
+     * A baseline with no build published at its commit (taken from a consumer's sealed commit)
+     * says nothing about where its source lived, so the diff runs from the commit.
+     */
+    @Test
+    void baselineWithNoPublishedBuildIsDiffedFromItsCommit() {
+        // given
+        TrackedLibrary lib = new TrackedLibrary(LIB, "/projects/lib", LIB_SRC_DIR);
+        lib.setMappingBaselineCommit("sealed-1");
+        dataStore.persistTrackedLibrary(lib);
+        StubVCSReader reader = new StubVCSReader("c2", diffFor(LIB_FILE_KEY)).onLine("lineA");
+
+        // when
+        PublishStampResult result = stamper.stampPublish(dataStore, reader, LIB, "1.1", null,
+                StaticTestSelectionConfig.EMPTY, Collections.<String>emptyList(), "test");
+
+        // then
+        assertTrue(reader.getRequestedBaseLines().isEmpty());
+        assertEquals(Collections.singleton(METHOD_LIB), result.getStampedMethodIds());
+    }
+
+    /**
+     * When the reader cannot pair the baseline build's location with the current one, the diff
+     * falls back to the commit diff.
+     */
+    @Test
+    void unpairableLocationsFallBackToTheCommitDiff() {
+        // given
+        TrackedLibrary lib = new TrackedLibrary(LIB, "/projects/lib", LIB_SRC_DIR);
+        lib.setMappingBaselineCommit("c140");
+        dataStore.persistTrackedLibrary(lib);
+        persistPublishOnLine("1.4.0", "c140", "//libA/releases/1.4.0/src");
+        StubVCSReader reader = new StubVCSReader("c141", diffFor(LIB_FILE_KEY))
+                .onLine("//libA/releases/1.4.1/src")
+                .fromLine("//libA/releases/1.4.0/src", null);
+
+        // when
+        PublishStampResult result = stamper.stampPublish(dataStore, reader, LIB, "1.4.1", null,
+                StaticTestSelectionConfig.EMPTY, Collections.<String>emptyList(), "test");
+
+        // then
+        assertEquals(1, reader.getRequestedBaseLines().size());
+        assertEquals(Collections.singleton(METHOD_LIB), result.getStampedMethodIds());
+    }
+
+    /**
      * Persist a stampless ledger row at a commit on a line.
      *
      * @param version the published version
@@ -752,6 +867,8 @@ class LibraryPublishStamperTest {
         private String fileContentsBase;
         private final List<List<String>> requestedSourceDirs = new ArrayList<>();
         private String sourceLine;
+        private final Map<String, Set<SourceFileDiffContext>> diffsByBaseLine = new HashMap<>();
+        private final List<String> requestedBaseLines = new ArrayList<>();
 
         StubVCSReader(String headCommit, SourceFileDiffContext... diffs) {
             this(headCommit, new HashSet<>(Arrays.asList(diffs)), Collections.emptyMap(), Collections.emptyMap());
@@ -806,6 +923,47 @@ class LibraryPublishStamperTest {
         @Override
         public String getSourceLine(List<String> sourceDirs, String workspaceBranch) {
             return sourceLine != null ? sourceLine : workspaceBranch;
+        }
+
+        /**
+         * Answer {@link #getDiffFilesFromLine} for a baseline line with the given diffs; null
+         * stands for locations the reader cannot pair.
+         *
+         * @param baseLine the baseline build's line
+         * @param diffs the diffs to return, or null
+         * @return this stub, for chaining
+         */
+        StubVCSReader fromLine(String baseLine, Set<SourceFileDiffContext> diffs) {
+            diffsByBaseLine.put(baseLine, diffs);
+            return this;
+        }
+
+        /**
+         * Return the diffs configured for the baseline line, recording the line and commit asked
+         * for; a line with nothing configured gets the ordinary diff, as the interface default does.
+         *
+         * @param baseLine the baseline build's line, recorded
+         * @param baseCommit the baseline commit, recorded
+         * @param sourceFilesDirs the source dirs requested
+         * @return the configured diffs, null for unpairable, or the ordinary diff
+         */
+        @Override
+        public Set<SourceFileDiffContext> getDiffFilesFromLine(String baseLine, String baseCommit,
+                                                               List<String> sourceFilesDirs) {
+            requestedBaseLines.add(baseLine + "@" + baseCommit);
+            if (diffsByBaseLine.containsKey(baseLine)) {
+                return diffsByBaseLine.get(baseLine);
+            }
+            return getDiffFiles(baseCommit, sourceFilesDirs, Collections.<String>emptyList(), false);
+        }
+
+        /**
+         * Return each {@link #getDiffFilesFromLine} request as {@code line@commit}, in call order.
+         *
+         * @return the requested baseline lines and commits
+         */
+        List<String> getRequestedBaseLines() {
+            return requestedBaseLines;
         }
 
         @Override public String getBranchName() { return "test"; }

@@ -136,6 +136,46 @@ class P4DiffAnalyzerContentSubsetTest {
         assertEquals("class Foo { local }", foo.getSourceContentNew());
     }
 
+    /**
+     * A diff between two source locations - a library release branch diffed against the release
+     * branch its baseline build was published from - reads the "before" side from the base
+     * location at the base CL and the "after" side from the current location at head.
+     *
+     * @throws P4JavaException never; declared by the mocked server calls
+     */
+    @Test
+    void crossLocationDiffReadsTheBeforeSideFromTheBaseLocation() throws P4JavaException {
+        // given
+        String baseFoo = "//depot/libs/libA/releases/1.4.0/src/main/java/a/Foo.java";
+        String headFoo = "//depot/libs/libA/releases/1.4.1/src/main/java/a/Foo.java";
+        SourceFileDiffContext foo = modifiedDiff(headFoo);
+        foo.setOriginalVcsFetchKey(baseFoo);
+
+        IFileSpec baseSpec = depotSpec(baseFoo);
+        IFileSpec headSpec = depotSpec(headFoo);
+        when(server.getDepotFiles(any(), anyBoolean()))
+                .thenReturn(Collections.singletonList(baseSpec))
+                .thenReturn(Collections.singletonList(headSpec));
+        when(server.execStreamCmd(eq("print"), any(String[].class)))
+                .thenReturn(streamFor(printedFiles(Collections.singletonList(baseFoo),
+                        Collections.singletonList("class Foo { v140 }"))))
+                .thenReturn(streamFor(printedFiles(Collections.singletonList(headFoo),
+                        Collections.singletonList("class Foo { v141 }"))));
+
+        P4Context ctx = new P4Context(p4Connection, "main", "121");
+
+        // when
+        analyzer.loadContentForDiffContexts(ctx, Collections.singleton(foo), "100", false);
+
+        // then
+        ArgumentCaptor<String[]> argvCaptor = ArgumentCaptor.forClass(String[].class);
+        verify(server, times(2)).execStreamCmd(eq("print"), argvCaptor.capture());
+        assertEquals(Collections.singletonList(baseFoo + "@100"), Arrays.asList(argvCaptor.getAllValues().get(0)));
+        assertEquals(Collections.singletonList(headFoo + "@121"), Arrays.asList(argvCaptor.getAllValues().get(1)));
+        assertEquals("class Foo { v140 }\n", foo.getSourceContentOriginal());
+        assertEquals("class Foo { v141 }\n", foo.getSourceContentNew());
+    }
+
     @Test
     void emptySubsetMakesNoServerCalls() throws P4JavaException {
         // given - nothing to load

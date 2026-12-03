@@ -420,6 +420,28 @@ jobs**:
   previous-publish coordinates do not align with the baseline-based mapping ranges (an earlier edit
   may have shifted every line below it), so it can only be trusted at file granularity.
 
+**Diff 1 when the baseline build came from another location.** Diff 1's original side is the
+source the baseline build was published from, and the baseline build's ledger row names where that
+lived (its source line). Usually it is the publishing location itself, and Diff 1 is the ordinary
+diff from the baseline commit. When the baseline build was published from another line - the
+usual case for a library released from one branch per version (`releases/1.4.0`, then
+`releases/1.4.1`) - the two locations are compared by content instead:
+
+- **Perforce:** `p4 diff2 -q <baseline root>/...@<baseline CL> <current root>/...@<head>`, one call
+  per source root, pairing files by their path below each root. A modified file's "before" content
+  is read from the baseline location and its "after" content from the current one. The
+  changelist-range diff cannot be used here: a release branch created after the baseline has no
+  history at the baseline changelist, so every file would read as added and nothing would be
+  stamped.
+- **Git:** nothing changes. A Git diff compares one commit's tree with another's wherever the
+  branches are, so the diff from the baseline commit is already right.
+
+The comparison runs only at publish time, never on the consumer's selection path. When the two
+locations cannot be paired - a different number of source roots, an unreadable baseline location,
+or a baseline location that shares no file with the current one - the publish logs it and falls
+back to the diff from the baseline commit. A baseline with no build published at its commit (one
+taken from a consumer's sealed commit) has no recorded location, so it also uses the commit diff.
+
 The recorded stamp is **the method ids from Diff 1, keeping only those whose file also appears in
 Diff 2**. Diff 2 is purely a filter over the precise list Diff 1 produced - it never contributes a
 method of its own, and the stored data is always method ids, never file names.
