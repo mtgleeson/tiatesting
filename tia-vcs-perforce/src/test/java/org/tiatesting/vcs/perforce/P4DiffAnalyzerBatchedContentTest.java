@@ -444,18 +444,20 @@ class P4DiffAnalyzerBatchedContentTest {
         // Build the stream manually so we can omit the trailing newline on Foo's content.
         // Shape:
         //   //...Foo#3 - edit change 1 (text)\n
+        //   \n                                     <-- p4java's separator line
         //   class Foo { v3 }                       <-- NO trailing \n
         //   //...Bar#5 - edit change 1 (text)\n
+        //   \n
         //   class Bar { v5 }\n
         String beforeStream =
-                FOO_DEPOT + "#3 - edit change 1 (text)\n" +
+                FOO_DEPOT + "#3 - edit change 1 (text)\n\n" +
                 "class Foo { v3 }" +
-                BAR_DEPOT + "#5 - edit change 1 (text)\n" +
+                BAR_DEPOT + "#5 - edit change 1 (text)\n\n" +
                 "class Bar { v5 }\n";
         String afterStream =
-                FOO_DEPOT + "#4 - edit change 1 (text)\n" +
+                FOO_DEPOT + "#4 - edit change 1 (text)\n\n" +
                 "class Foo { v4 }" +
-                BAR_DEPOT + "#6 - edit change 1 (text)\n" +
+                BAR_DEPOT + "#6 - edit change 1 (text)\n\n" +
                 "class Bar { v6 }\n";
 
         when(server.execStreamCmd(eq("print"), any(String[].class)))
@@ -516,9 +518,9 @@ class P4DiffAnalyzerBatchedContentTest {
 
     /**
      * Build a {@code p4 print}-shaped textual blob for the given depot paths, revisions and
-     * contents. Each file gets a {@code //depot/path#<rev> - edit change 1 (text)} header
-     * followed by its content; matches the wire format that {@code execStreamCmd("print",...)}
-     * returns when headers are emitted.
+     * contents. Each file gets a {@code //depot/path#<rev> - edit change 1 (text)} header line, a
+     * blank separator line, then its content; matches the wire format that
+     * {@code execStreamCmd("print",...)} returns when headers are emitted.
      *
      * @param depotPaths the depot paths to emit headers for
      * @param revs the revision number for each depot path's header (same length as {@code depotPaths})
@@ -528,7 +530,7 @@ class P4DiffAnalyzerBatchedContentTest {
     private static String printedFiles(List<String> depotPaths, List<Integer> revs, List<String> contents) {
         StringBuilder b = new StringBuilder();
         for (int i = 0; i < depotPaths.size(); i++) {
-            b.append(depotPaths.get(i)).append("#").append(revs.get(i)).append(" - edit change 1 (text)\n");
+            b.append(depotPaths.get(i)).append("#").append(revs.get(i)).append(" - edit change 1 (text)\n\n");
             b.append(contents.get(i));
             if (!contents.get(i).endsWith("\n")) {
                 b.append('\n');

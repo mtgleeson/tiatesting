@@ -248,6 +248,51 @@ class P4DiffAnalyzerLoadFileContentsTest {
     }
 
     /**
+     * The stream p4java returns for a batched {@code p4 print}, byte for byte as captured from a
+     * real server: each header line is followed by a blank separator line before the file's bytes.
+     * The separator is not content: a file that starts with a blank line keeps exactly that one, an
+     * empty file is empty, a file without a trailing newline runs straight into the next header,
+     * and CRLF content keeps its line endings.
+     *
+     * @throws P4JavaException never - mock setup only.
+     */
+    @Test
+    void rangeMode_realPrintStreamSeparatorIsNotPartOfTheContent() throws P4JavaException {
+        // given
+        String root = "//tia/main/print-probe/";
+        List<String> names = Arrays.asList("Plain.java", "LeadingBlank.java", "Empty.java", "NoEol.java", "Crlf.java");
+        IFileSpec[] whereSpecs = new IFileSpec[names.size()];
+        List<IFileSpec> existing = new java.util.ArrayList<>();
+        for (int i = 0; i < names.size(); i++) {
+            whereSpecs[i] = whereSpec(root + names.get(i), WORKSPACE_ROOT + "/print-probe/" + names.get(i));
+            existing.add(filesSpec(root + names.get(i), FileAction.ADD));
+        }
+        mockWhere(whereSpecs);
+        when(server.getDepotFiles(any(), anyBoolean())).thenReturn(existing);
+        String captured = root + "Plain.java#1 - add change 55 (text)\n\nclass Plain {}\n"
+                + root + "LeadingBlank.java#1 - add change 55 (text)\n\n\nclass Lead {}\n"
+                + root + "Empty.java#1 - add change 55 (text)\n\n"
+                + root + "NoEol.java#1 - add change 55 (text)\n\nclass NoEol {}"
+                + root + "Crlf.java#1 - add change 55 (text)\n\n\r\nclass Crlf {}\r\n";
+        when(server.execStreamCmd(eq("print"), any(String[].class)))
+                .thenReturn(new ByteArrayInputStream(captured.getBytes(StandardCharsets.UTF_8)))
+                .thenReturn(new ByteArrayInputStream(captured.getBytes(StandardCharsets.UTF_8)));
+
+        // when
+        Map<String, FileContentPair> contents = analyzer.loadFileContents(p4Context,
+                new HashSet<>(Arrays.asList("print-probe/Plain.java", "print-probe/LeadingBlank.java",
+                        "print-probe/Empty.java", "print-probe/NoEol.java", "print-probe/Crlf.java")), "54", false);
+
+        // then
+        assertEquals("class Plain {}\n", contents.get("print-probe/Plain.java").getNewContent());
+        assertEquals("\nclass Lead {}\n", contents.get("print-probe/LeadingBlank.java").getNewContent());
+        assertEquals("", contents.get("print-probe/Empty.java").getNewContent());
+        assertEquals("class NoEol {}", contents.get("print-probe/NoEol.java").getNewContent());
+        assertEquals("\r\nclass Crlf {}\r\n", contents.get("print-probe/Crlf.java").getNewContent());
+        assertEquals("\nclass Lead {}\n", contents.get("print-probe/LeadingBlank.java").getOldContent());
+    }
+
+    /**
      * Stub the {@code p4 where} call to return the given resolution specs.
      *
      * @param whereSpecs the where-result specs.
@@ -286,8 +331,9 @@ class P4DiffAnalyzerLoadFileContentsTest {
     }
 
     /**
-     * Build a {@code p4 print}-shaped stream for alternating depot path / content arguments.
-     * Each file gets a {@code //depot/path#1 - edit change 1 (text)} header followed by its
+     * Build a {@code p4 print}-shaped stream for alternating depot path / content arguments, as
+     * p4java's {@code execStreamCmd} returns it. Each file gets a
+     * {@code //depot/path#1 - edit change 1 (text)} header line, a blank separator line, then its
      * content and a newline.
      *
      * @param depotPathsAndContents depot path, content, depot path, content, ...
@@ -296,7 +342,7 @@ class P4DiffAnalyzerLoadFileContentsTest {
     private static ByteArrayInputStream printStream(String... depotPathsAndContents) {
         StringBuilder b = new StringBuilder();
         for (int i = 0; i < depotPathsAndContents.length; i += 2) {
-            b.append(depotPathsAndContents[i]).append("#1 - edit change 1 (text)\n");
+            b.append(depotPathsAndContents[i]).append("#1 - edit change 1 (text)\n\n");
             b.append(depotPathsAndContents[i + 1]).append('\n');
         }
         return new ByteArrayInputStream(b.toString().getBytes(StandardCharsets.UTF_8));
