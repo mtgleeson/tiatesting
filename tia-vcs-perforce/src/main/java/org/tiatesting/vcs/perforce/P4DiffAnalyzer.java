@@ -5,6 +5,7 @@ import com.perforce.p4java.core.file.*;
 import com.perforce.p4java.exception.AccessException;
 import com.perforce.p4java.exception.ConnectionException;
 import com.perforce.p4java.exception.P4JavaException;
+import com.perforce.p4java.option.server.GetDepotFilesOptions;
 import com.perforce.p4java.option.server.GetExtendedFilesOptions;
 import com.perforce.p4java.option.server.GetFileDiffsOptions;
 import org.apache.commons.io.FileUtils;
@@ -141,8 +142,8 @@ public class P4DiffAnalyzer {
      * @param baseCl the changelist the baseline build was published at
      * @param sourceDirs the publishing module's source directories
      * @return the differing source files without content, or null when the base roots cannot be
-     *         paired with the current ones (different counts, an unreadable base location, or a
-     *         base side that shares no file with the current one)
+     *         paired with the current ones (different counts, an unreadable base location, or
+     *         base roots that held no file at the baseline changelist)
      */
     Set<SourceFileDiffContext> getDiffFilesFromLine(final P4Context p4Context, final String baseLine,
                                                     final String baseCl, final List<String> sourceDirs) {
@@ -163,8 +164,10 @@ public class P4DiffAnalyzer {
         long started = System.currentTimeMillis();
         Map<String, SourceFileDiffContext> diffsByDepotPath = new HashMap<>();
         boolean baseSideSeen = false;
+        List<String> trimmedBaseRoots = new ArrayList<>(baseRoots.size());
         for (int i = 0; i < baseRoots.size(); i++) {
             String baseRoot = baseRoots.get(i).trim();
+            trimmedBaseRoots.add(baseRoot);
             String currentRoot = currentRoots.get(i)[0];
             String localRoot = currentRoots.get(i)[1];
             List<IFileDiff> fileDiffs;
@@ -184,7 +187,6 @@ public class P4DiffAnalyzer {
             for (IFileDiff fileDiff : fileDiffs) {
                 IFileDiff.Status status = fileDiff.getStatus();
                 if (status == null || status == IFileDiff.Status.IDENTICAL) {
-                    baseSideSeen |= status != null;
                     continue;
                 }
                 if (status != IFileDiff.Status.RIGHT_ONLY) {
@@ -194,10 +196,9 @@ public class P4DiffAnalyzer {
             }
         }
 
-        if (!diffsByDepotPath.isEmpty() && !baseSideSeen) {
-            log.info("Every file under {} is new compared with the baseline source line '{}' at {}; treating "
-                    + "the locations as unrelated and falling back to the changelist-range diff.",
-                    currentRoots.stream().map(root -> root[0]).collect(Collectors.toList()), baseLine, baseCl);
+        if (!diffsByDepotPath.isEmpty() && !baseSideSeen && !anyHasFilesAt(p4Connection, trimmedBaseRoots, baseCl)) {
+            log.info("The baseline source line '{}' held no file at {}; treating the locations as unrelated and "
+                    + "falling back to the changelist-range diff.", baseLine, baseCl);
             return null;
         }
         log.info("Compared the baseline source line '{}' at {} with the current source roots at {} in {} ms: "
@@ -456,7 +457,8 @@ public class P4DiffAnalyzer {
      *                       are dropped
      * @return the range paths outside the current tree and the other trees, plus the differing files
      *         under the current tree (a file only in the base tree at the path it would have), or
-     *         null when the two trees cannot be compared (the call failed, or they share no file)
+     *         null when the two trees cannot be compared (the call failed, or the base tree held no
+     *         file at the baseline changelist)
      */
     Set<String> relocateChangedFilePaths(final P4Context p4Context, final Set<String> rangePaths,
                                          final String baseLocation, final String baseCl,
@@ -496,9 +498,10 @@ public class P4DiffAnalyzer {
                 depotPaths.add(depotPath);
             }
         }
-        if (!depotPaths.isEmpty() && !baseSideSeen) {
-            log.info("Every file under {} is new compared with {}@{}; treating the locations as unrelated and "
-                    + "using the changelist range.", currentLocation, baseLocation, baseCl);
+        if (!depotPaths.isEmpty() && !baseSideSeen
+                && !anyHasFilesAt(p4Connection, Collections.singletonList(baseLocation), baseCl)) {
+            log.info("{} held no file at {}; treating it as unrelated to {} and using the changelist range.",
+                    baseLocation, baseCl, currentLocation);
             return null;
         }
 
@@ -530,6 +533,40 @@ public class P4DiffAnalyzer {
                 baseLocation, baseCl, currentLocation, p4Context.getHeadCL(), System.currentTimeMillis() - started,
                 differing.size(), outside, otherTrees, otherLocations);
         return window;
+    }
+
+    /**
+     * Whether any of the given depot roots held a file at a changelist, with one
+     * {@code p4 files -e -m1} per root until one answers. {@code p4 diff2 -q} lists only files that
+     * differ, so when every listed file is new on the current side this tells a related base tree
+     * (the release only added files) from a base tree that did not exist, whose comparison is
+     * meaningless. Called only in that case.
+     *
+     * @param p4Connection the Perforce connection
+     * @param roots the depot roots to check
+     * @param cl the changelist to check them at
+     * @return true when a root held an undeleted file at {@code cl}; false when none did or the
+     *         query failed, which keeps the caller on its fallback
+     */
+    private static boolean anyHasFilesAt(final P4Connection p4Connection, final List<String> roots, final String cl) {
+        for (String root : roots) {
+            try {
+                List<IFileSpec> specs = p4Connection.getServer().getDepotFiles(
+                        FileSpecBuilder.makeFileSpecList(root + "/...@" + cl), new GetDepotFilesOptions("-e", "-m1"));
+                if (specs == null) {
+                    continue;
+                }
+                for (IFileSpec spec : specs) {
+                    if (spec != null && spec.getOpStatus() == FileSpecOpStatus.VALID && spec.getDepotPathString() != null) {
+                        return true;
+                    }
+                }
+            } catch (P4JavaException e) {
+                log.warn("Could not check whether {} held files at {}: {}", root, cl, e.getMessage());
+                return false;
+            }
+        }
+        return false;
     }
 
     /**

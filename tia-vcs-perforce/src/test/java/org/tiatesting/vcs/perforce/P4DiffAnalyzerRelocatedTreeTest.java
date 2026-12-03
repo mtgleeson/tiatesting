@@ -5,6 +5,8 @@ import com.perforce.p4java.core.IFileDiff;
 import com.perforce.p4java.core.file.FileAction;
 import com.perforce.p4java.core.file.IFileSpec;
 import com.perforce.p4java.exception.RequestException;
+import com.perforce.p4java.core.file.FileSpecOpStatus;
+import com.perforce.p4java.option.server.GetDepotFilesOptions;
 import com.perforce.p4java.option.server.GetFileDiffsOptions;
 import com.perforce.p4java.server.IOptionsServer;
 import org.junit.jupiter.api.BeforeEach;
@@ -134,8 +136,6 @@ class P4DiffAnalyzerRelocatedTreeTest {
         // given
         List<IFileDiff> fileDiffs = Arrays.asList(
                 fileDiff(IFileDiff.Status.CONTENT, BASE_TREE + "/db/V2.sql", CURRENT_TREE + "/db/V2.sql"),
-                fileDiff(IFileDiff.Status.IDENTICAL, BASE_TREE + "/db/V1.sql", CURRENT_TREE + "/db/V1.sql"),
-                fileDiff(IFileDiff.Status.IDENTICAL, BASE_TREE + "/pom.xml", CURRENT_TREE + "/pom.xml"),
                 fileDiff(IFileDiff.Status.RIGHT_ONLY, null, CURRENT_TREE + "/db/V3.sql"),
                 fileDiff(IFileDiff.Status.LEFT_ONLY, BASE_TREE + "/db/Old.sql", null));
         List<IFileSpec> differingResolved = Arrays.asList(
@@ -166,17 +166,19 @@ class P4DiffAnalyzerRelocatedTreeTest {
     }
 
     /**
-     * Trees that share no file are unrelated: the window cannot be rebuilt.
+     * A baseline tree that held no file at the baseline changelist is unrelated: every file reads
+     * as new, and the window cannot be rebuilt.
      *
-     * @throws Exception never; declared by the mocked p4java call
+     * @throws Exception never; declared by the mocked p4java calls
      */
     @Test
-    void treesSharingNoFileCannotBeCompared() throws Exception {
+    void emptyBaselineTreeCannotBeCompared() throws Exception {
         // given
         List<IFileDiff> fileDiffs = Collections.singletonList(
                 fileDiff(IFileDiff.Status.RIGHT_ONLY, null, CURRENT_TREE + "/pom.xml"));
         when(server.getFileDiffs(any(IFileSpec.class), any(IFileSpec.class), isNull(), any(GetFileDiffsOptions.class)))
                 .thenReturn(fileDiffs);
+        baseLocationHoldsFiles(false);
 
         // when
         Set<String> window = analyzer.relocateChangedFilePaths(p4Context, Collections.singleton("rel/pom.xml"),
@@ -184,6 +186,37 @@ class P4DiffAnalyzerRelocatedTreeTest {
 
         // then
         assertNull(window);
+    }
+
+    /**
+     * {@code p4 diff2 -q} lists only files that differ, so a release that only added files reports
+     * nothing but current-side files. The baseline tree held files, so the trees are related and the
+     * added file is the window.
+     *
+     * @throws Exception never; declared by the mocked p4java calls
+     */
+    @Test
+    void releaseThatOnlyAddsFilesIsCompared() throws Exception {
+        // given
+        List<IFileDiff> fileDiffs = Collections.singletonList(
+                fileDiff(IFileDiff.Status.RIGHT_ONLY, null, CURRENT_TREE + "/db/V3.sql"));
+        List<IFileSpec> differingResolved = Collections.singletonList(
+                whereSpec(CURRENT_TREE + "/db/V3.sql", WORKSPACE_ROOT + "/rel/db/V3.sql"));
+        List<IFileSpec> rangeResolved = Arrays.asList(
+                whereSpec(CURRENT_TREE + "/db/V1.sql", WORKSPACE_ROOT + "/rel/db/V1.sql"),
+                whereSpec(CURRENT_TREE + "/db/V3.sql", WORKSPACE_ROOT + "/rel/db/V3.sql"));
+        when(server.getFileDiffs(any(IFileSpec.class), any(IFileSpec.class), isNull(), any(GetFileDiffsOptions.class)))
+                .thenReturn(fileDiffs);
+        when(client.where(any())).thenReturn(differingResolved).thenReturn(rangeResolved);
+        baseLocationHoldsFiles(true);
+
+        // when
+        Set<String> window = analyzer.relocateChangedFilePaths(p4Context,
+                new HashSet<>(Arrays.asList("rel/db/V1.sql", "rel/db/V3.sql")), BASE_TREE, "100", CURRENT_TREE,
+                Collections.<String>emptySet());
+
+        // then
+        assertEquals(Collections.singleton("rel/db/V3.sql"), window);
     }
 
     /**
@@ -268,6 +301,21 @@ class P4DiffAnalyzerRelocatedTreeTest {
         when(spec.getDepotPathString()).thenReturn(depotPath);
         when(spec.getAction()).thenReturn(FileAction.EDIT);
         return spec;
+    }
+
+    /**
+     * Stub the {@code p4 files -e -m1} existence check of a base location, as the server answers
+     * it: one valid spec naming a file when the location held one, an error spec otherwise.
+     *
+     * @param held whether the base location held a file at the changelist
+     * @throws Exception never; declared by the mocked p4java call
+     */
+    private void baseLocationHoldsFiles(boolean held) throws Exception {
+        IFileSpec spec = mock(IFileSpec.class);
+        when(spec.getOpStatus()).thenReturn(held ? FileSpecOpStatus.VALID : FileSpecOpStatus.ERROR);
+        when(spec.getDepotPathString()).thenReturn(held ? "//depot/some/File.java" : null);
+        List<IFileSpec> specs = Collections.singletonList(spec);
+        when(server.getDepotFiles(any(), any(GetDepotFilesOptions.class))).thenReturn(specs);
     }
 
     /**

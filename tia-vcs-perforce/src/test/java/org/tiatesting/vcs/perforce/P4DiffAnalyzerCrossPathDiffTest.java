@@ -4,6 +4,8 @@ import com.perforce.p4java.client.IClient;
 import com.perforce.p4java.core.IFileDiff;
 import com.perforce.p4java.core.file.IFileSpec;
 import com.perforce.p4java.exception.RequestException;
+import com.perforce.p4java.core.file.FileSpecOpStatus;
+import com.perforce.p4java.option.server.GetDepotFilesOptions;
 import com.perforce.p4java.option.server.GetFileDiffsOptions;
 import com.perforce.p4java.server.IOptionsServer;
 import org.junit.jupiter.api.BeforeEach;
@@ -174,13 +176,13 @@ class P4DiffAnalyzerCrossPathDiffTest {
     }
 
     /**
-     * When every differing file exists on the current side only, the base location shares nothing
-     * with the current one (wrong or obliterated path), so the result is not trusted.
+     * When every differing file exists on the current side only and the base location held no
+     * file at the baseline changelist (a wrong or obliterated path), the result is not trusted.
      *
      * @throws Exception never; declared by the mocked p4java calls
      */
     @Test
-    void currentSideOnlyResultIsNotTrusted() throws Exception {
+    void currentSideOnlyResultAgainstAnEmptyBaseIsNotTrusted() throws Exception {
         // given
         whereResolves(rootSpec(HEAD_ROOT, javaDir));
         List<IFileDiff> fileDiffs = Arrays.asList(
@@ -188,6 +190,7 @@ class P4DiffAnalyzerCrossPathDiffTest {
                 fileDiff(IFileDiff.Status.RIGHT_ONLY, null, HEAD_ROOT + "/a/Bar.java"));
         when(server.getFileDiffs(any(IFileSpec.class), any(IFileSpec.class), isNull(), any(GetFileDiffsOptions.class)))
                 .thenReturn(fileDiffs);
+        baseLocationHoldsFiles(false);
 
         // when
         Set<SourceFileDiffContext> diffs = analyzer.getDiffFilesFromLine(p4Context, BASE_ROOT, "100",
@@ -195,6 +198,33 @@ class P4DiffAnalyzerCrossPathDiffTest {
 
         // then
         assertNull(diffs);
+    }
+
+    /**
+     * {@code p4 diff2 -q} lists only files that differ, so a release that only added classes
+     * reports nothing but current-side files. The base location held files at the baseline
+     * changelist, so the locations are related and the added files are the diff.
+     *
+     * @throws Exception never; declared by the mocked p4java calls
+     */
+    @Test
+    void releaseThatOnlyAddsClassesIsTrusted() throws Exception {
+        // given
+        whereResolves(rootSpec(HEAD_ROOT, javaDir));
+        List<IFileDiff> fileDiffs = Collections.singletonList(
+                fileDiff(IFileDiff.Status.RIGHT_ONLY, null, HEAD_ROOT + "/a/New.java"));
+        when(server.getFileDiffs(any(IFileSpec.class), any(IFileSpec.class), isNull(), any(GetFileDiffsOptions.class)))
+                .thenReturn(fileDiffs);
+        baseLocationHoldsFiles(true);
+
+        // when
+        Set<SourceFileDiffContext> diffs = analyzer.getDiffFilesFromLine(p4Context, BASE_ROOT, "100",
+                Collections.singletonList(javaDir.getPath()));
+
+        // then
+        assertNotNull(diffs);
+        assertEquals(1, diffs.size());
+        assertEquals(ChangeType.ADD, diffs.iterator().next().getChangeType());
     }
 
     /**
@@ -266,6 +296,21 @@ class P4DiffAnalyzerCrossPathDiffTest {
         when(spec.getDepotPathString()).thenReturn(depotRoot);
         when(spec.getLocalPathString()).thenReturn(localDir.getPath());
         return spec;
+    }
+
+    /**
+     * Stub the {@code p4 files -e -m1} existence check of a base location, as the server answers
+     * it: one valid spec naming a file when the location held one, an error spec otherwise.
+     *
+     * @param held whether the base location held a file at the changelist
+     * @throws Exception never; declared by the mocked p4java call
+     */
+    private void baseLocationHoldsFiles(boolean held) throws Exception {
+        IFileSpec spec = mock(IFileSpec.class);
+        when(spec.getOpStatus()).thenReturn(held ? FileSpecOpStatus.VALID : FileSpecOpStatus.ERROR);
+        when(spec.getDepotPathString()).thenReturn(held ? "//depot/some/File.java" : null);
+        List<IFileSpec> specs = Collections.singletonList(spec);
+        when(server.getDepotFiles(any(), any(GetDepotFilesOptions.class))).thenReturn(specs);
     }
 
     /**
