@@ -478,7 +478,7 @@ usual case for a library released from one branch per version (`releases/1.4.0`,
 
 The comparison runs only at publish time, never on the consumer's selection path. When the two
 locations cannot be paired - a different number of source roots, an unreadable baseline location,
-or a baseline location that shares no file with the current one - the publish logs it and falls
+or a baseline location that held no file at the baseline commit - the publish logs it and falls
 back to the diff from the baseline commit. A baseline with no build published at its commit (one
 taken from a consumer's sealed commit) has no recorded location, so it also uses the commit diff.
 
@@ -581,10 +581,10 @@ The rules then see:
 - for each changed POM, its "before" side read from the same path below the baseline tree (by
   depot path, so the old release need not be in the client view). A version-only bump is inert.
 
-Anything unknown - a baseline row written before `module_root` existed, trees that share no file,
-a failed `p4 diff2` - falls back to the changelist range: more is selected, never less. A later
-publish on the same release line measures from its own previous publish, in the same tree, so it
-is unaffected. Git needs none of this: its window is a commit diff, which spans branches.
+Anything unknown - a baseline row written before `module_root` existed, a baseline tree that held no
+file at the baseline changelist, a failed `p4 diff2` - falls back to the changelist range: more is
+selected, never less. A later publish on the same release line measures from its own previous
+publish, in the same tree, so it is unaffected. Git needs none of this: its window is a commit diff, which spans branches.
 
 Known limitations: the first release each library publishes after this was deployed still sees the
 changelist range, because its baseline build's row has no module root. A release branch that was
