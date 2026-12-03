@@ -192,6 +192,68 @@ public interface VCSReader {
     }
 
     /**
+     * Name the publishing module's directory as the VCS locates it, independent of the workspace
+     * viewing it. A release's first forced-selection window is measured across the relocation
+     * between this location and its baseline build's (see the source-lines section of the library
+     * publish-time stamping chapter in {@code WIKI.md}).
+     *
+     * <p>Called once per library publish, never on the select-tests path. The default records
+     * nothing: on a VCS where a branch is the line (Git), a release's window is a commit diff that
+     * already spans branches, so there is nothing to relocate.
+     *
+     * @param moduleDir the absolute directory of the module being published
+     * @return the module's location (a depot path on Perforce), or null when not recorded
+     */
+    default String getModuleLocation(String moduleDir) {
+        return null;
+    }
+
+    /**
+     * Rebuild a release's first forced-selection window for a relocated tree (a release branch
+     * created after the baseline build). The commit-range listing from the baseline includes every
+     * file the release was created with; for files under the current tree it is replaced by those
+     * that differ by content from the baseline tree. Range paths outside the current tree are kept,
+     * except those under another tree the library was published from (another release branch,
+     * its development line): their changes belong to those builds, and this release's own content
+     * is already measured by the tree comparison. Publish-time only.
+     *
+     * <p>The default cannot compare locations and returns null: the caller keeps the commit-range
+     * listing. A VCS whose history spans branches (Git) needs nothing else.
+     *
+     * @param rangePaths the workspace-relative paths the commit range from the baseline listed
+     * @param baseLocation the baseline build's tree root, as {@link #getModuleLocation} names it
+     * @param baseCommit the commit the baseline build was published at
+     * @param currentLocation the publishing build's tree root, as {@link #getModuleLocation} names it
+     * @param otherLocations the roots of the other trees the library was published from, whose
+     *                       range paths are dropped; may include {@code baseLocation}
+     * @return the window as workspace-relative paths, or null when the two trees cannot be compared
+     */
+    default Set<String> relocateChangedFilePaths(Set<String> rangePaths, String baseLocation, String baseCommit,
+                                                 String currentLocation, Set<String> otherLocations) {
+        return null;
+    }
+
+    /**
+     * Load the "before" and "after" content of workspace-relative paths under a relocated tree: the
+     * "before" side from the same path below the baseline tree at the baseline commit, the "after"
+     * side from the current tree at head. Publish-time only.
+     *
+     * <p>The default cannot read another location and returns null: the caller loads the paths as
+     * it otherwise would.
+     *
+     * @param paths the workspace-relative paths to load
+     * @param baseLocation the baseline build's tree root
+     * @param baseCommit the commit the baseline build was published at
+     * @param currentLocation the publishing build's tree root
+     * @return one entry per requested path (a side is null when the file does not exist there), or
+     *         null when the content cannot be read across locations
+     */
+    default Map<String, FileContentPair> loadFileContentsFromLocation(Set<String> paths, String baseLocation,
+                                                                      String baseCommit, String currentLocation) {
+        return null;
+    }
+
+    /**
      * Name the directory the paths from {@link #getChangedFilePaths} are relative to, so a caller
      * can tell which changed files lie in a given project directory. Read from local state - no
      * server call. A VCS that cannot name one returns null and callers then treat every changed

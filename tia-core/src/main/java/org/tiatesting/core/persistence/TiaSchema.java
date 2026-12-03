@@ -54,6 +54,11 @@ final class TiaSchema {
      * against in the schema; null when the stamp is not complete against a known baseline build.
      */
     static final String COL_STAMP_BASELINE_COMMIT = "stamp_baseline_commit";
+    /**
+     * {@code tia_library_publish}: the publishing module's directory as the VCS names it (a depot
+     * path on Perforce); null when unknown or on a VCS that does not record it.
+     */
+    static final String COL_MODULE_ROOT = "module_root";
     static final String TABLE_TIA_LIBRARY_PUBLISH = "tia_library_publish";
     static final String COL_PUBLISH_SEQ = "publish_seq";
     static final String COL_PUBLISHED_VERSION = "published_version";

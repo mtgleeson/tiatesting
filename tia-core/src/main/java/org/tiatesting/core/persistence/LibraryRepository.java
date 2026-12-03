@@ -479,8 +479,8 @@ class LibraryRepository extends JdbcRepository {
             String insertSql = "INSERT INTO " + TABLE_TIA_LIBRARY_PUBLISH + " ("
                     + COL_GROUP_ARTIFACT + ", " + COL_PUBLISH_SEQ + ", " + COL_PUBLISHED_VERSION + ", "
                     + COL_JAR_HASH + ", " + COL_COMMIT_VALUE + ", " + COL_PUBLISHED_AT + ", "
-                    + COL_SOURCE_LINE + ", " + COL_STAMP_BASELINE_COMMIT + ") "
-                    + "VALUES (?, ?, ?, ?, ?, ?, ?, ?)";
+                    + COL_SOURCE_LINE + ", " + COL_STAMP_BASELINE_COMMIT + ", " + COL_MODULE_ROOT + ") "
+                    + "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)";
             PreparedStatement insertPs = connection.prepareStatement(insertSql);
             insertPs.setString(1, publish.getGroupArtifact());
             insertPs.setLong(2, assignedSeq);
@@ -490,6 +490,7 @@ class LibraryRepository extends JdbcRepository {
             insertPs.setLong(6, publish.getPublishedAt());
             insertPs.setString(7, publish.getSourceLine());
             insertPs.setString(8, publish.getStampBaselineCommit());
+            insertPs.setString(9, publish.getModuleRoot());
             insertPs.executeUpdate();
 
             // Stamp the impacted methods against the assigned sequence in the same transaction,
@@ -703,6 +704,7 @@ class LibraryRepository extends JdbcRepository {
         publish.setPublishedAt(resultSet.getLong(COL_PUBLISHED_AT));
         publish.setSourceLine(resultSet.getString(COL_SOURCE_LINE));
         publish.setStampBaselineCommit(resultSet.getString(COL_STAMP_BASELINE_COMMIT));
+        publish.setModuleRoot(resultSet.getString(COL_MODULE_ROOT));
         return publish;
     }
 

@@ -80,6 +80,33 @@ class LibraryRepositoryTest {
     }
 
     /**
+     * A ledger row's module root is stored and read back, and a row without one reads as null.
+     *
+     * @param dir the database directory
+     */
+    @Test
+    void publishModuleRootRoundTrips(@TempDir Path dir) {
+        try (H2RepositoryFixture db = new H2RepositoryFixture(dir).withSchema()) {
+            // given
+            LibraryRepository repository = new LibraryRepository(db.dialect, db.connections, db.schemaManager);
+            repository.persistTrackedLibrary(new TrackedLibrary("com.acme:widget", "/projects/widget", "src/main/java"));
+            LibraryPublish withRoot = new LibraryPublish("com.acme:widget", "1.4.1", null, "c141", 1L);
+            withRoot.setModuleRoot("//libs/widget/releases/1.4.1/widget-core");
+
+            // when
+            repository.persistLibraryPublish(withRoot, Collections.<Integer>emptySet(),
+                    Collections.<PendingLibraryForcedSelection>emptyList());
+            repository.persistLibraryPublish(new LibraryPublish("com.acme:widget", "1.4.2", null, "c142", 2L),
+                    Collections.<Integer>emptySet(), Collections.<PendingLibraryForcedSelection>emptyList());
+
+            // then
+            List<LibraryPublish> ledger = repository.readLibraryPublishes("com.acme:widget");
+            assertEquals("//libs/widget/releases/1.4.1/widget-core", ledger.get(0).getModuleRoot());
+            assertNull(ledger.get(1).getModuleRoot());
+        }
+    }
+
+    /**
      * Build a ledger row whose stamp is complete against a baseline.
      *
      * @param version the published version

@@ -127,6 +127,54 @@ class PublishScopedVCSReaderTest {
         assertSame(first, second);
     }
 
+    /**
+     * The module location is resolved once per directory, even when unknown.
+     */
+    @Test
+    void theModuleLocationIsResolvedOnceEvenWhenUnknown() {
+        // given
+        CountingVCSReader vcs = new CountingVCSReader();
+        PublishScopedVCSReader reader = new PublishScopedVCSReader(vcs);
+
+        // when
+        for (int i = 0; i < 3; i++) {
+            assertNull(reader.getModuleLocation("/ws/rel/billing-core"));
+        }
+
+        // then
+        assertEquals(1, vcs.moduleLocationReads);
+    }
+
+    /**
+     * A relocated window and relocated content are asked of the VCS once per question, including a
+     * window the VCS cannot build, and a different baseline tree is asked afresh.
+     */
+    @Test
+    void relocatedWindowAndContentAreReadOncePerQuestion() {
+        // given
+        CountingVCSReader vcs = new CountingVCSReader();
+        PublishScopedVCSReader reader = new PublishScopedVCSReader(vcs);
+        Set<String> range = new HashSet<>(Arrays.asList("rel/pom.xml", "rel/db/V1.sql"));
+
+        // when
+        Set<String> others = Collections.singleton("//libs/releases/1.3.0");
+        Set<String> first = reader.relocateChangedFilePaths(range, "//libs/releases/1.4.0", "c140", "//libs/releases/1.4.1",
+                others);
+        Set<String> second = reader.relocateChangedFilePaths(new HashSet<>(range), "//libs/releases/1.4.0", "c140",
+                "//libs/releases/1.4.1", new HashSet<>(others));
+        for (int i = 0; i < 2; i++) {
+            assertNull(reader.relocateChangedFilePaths(range, "//libs/releases/1.3.0", "c130", "//libs/releases/1.4.1",
+                    Collections.<String>emptySet()));
+            reader.loadFileContentsFromLocation(Collections.singleton("rel/pom.xml"), "//libs/releases/1.4.0", "c140",
+                    "//libs/releases/1.4.1");
+        }
+
+        // then
+        assertEquals(Arrays.asList("//libs/releases/1.4.0@c140", "//libs/releases/1.3.0@c130"), vcs.relocationReads);
+        assertEquals(first, second);
+        assertEquals(1, vcs.relocatedContentReads);
+    }
+
     @Test
     void closingLeavesTheOwnersReaderOpen() {
         // given a reader over a VCS reader the publishing build owns
@@ -151,6 +199,9 @@ class PublishScopedVCSReaderTest {
         private boolean closed;
         private final List<String> fromLineReads = new ArrayList<>();
         private String unpairableLine;
+        private int moduleLocationReads;
+        private final List<String> relocationReads = new ArrayList<>();
+        private int relocatedContentReads;
 
         @Override public String getBranchName() { return "main"; }
 
@@ -212,6 +263,26 @@ class PublishScopedVCSReaderTest {
         public String getSourceLine(List<String> sourceDirs, String workspaceBranch) {
             sourceLineReads++;
             return line;
+        }
+
+        @Override
+        public String getModuleLocation(String moduleDir) {
+            moduleLocationReads++;
+            return null;
+        }
+
+        @Override
+        public Set<String> relocateChangedFilePaths(Set<String> rangePaths, String baseLocation, String baseCommit,
+                                                    String currentLocation, Set<String> otherLocations) {
+            relocationReads.add(baseLocation + "@" + baseCommit);
+            return baseLocation.endsWith("1.3.0") ? null : new HashSet<>(Collections.singletonList("rel/pom.xml"));
+        }
+
+        @Override
+        public Map<String, FileContentPair> loadFileContentsFromLocation(Set<String> paths, String baseLocation,
+                                                                         String baseCommit, String currentLocation) {
+            relocatedContentReads++;
+            return Collections.emptyMap();
         }
 
         @Override

@@ -42,6 +42,9 @@ final class PublishScopedVCSReader implements VCSReader {
     private final Map<List<Object>, Set<String>> changedFilePaths = new HashMap<>();
     private final Map<List<Object>, Map<String, FileContentPair>> fileContents = new HashMap<>();
     private final Map<List<Object>, String> sourceLines = new HashMap<>();
+    private final Map<String, String> moduleLocations = new HashMap<>();
+    private final Map<List<Object>, Set<String>> relocatedChangedPaths = new HashMap<>();
+    private final Map<List<Object>, Map<String, FileContentPair>> relocatedContents = new HashMap<>();
 
     /**
      * Wrap the publishing build's reader for one publish.
@@ -233,6 +236,71 @@ final class PublishScopedVCSReader implements VCSReader {
             sourceLines.put(key, delegate.getSourceLine(sourceDirs, workspaceBranch));
         }
         return sourceLines.get(key);
+    }
+
+    /**
+     * Return the publishing module's location, asking the wrapped reader once per directory: every
+     * schema's stamp passes the same module directory. A null answer is remembered too.
+     *
+     * @param moduleDir the absolute directory of the module being published
+     * @return the module's location, or null when not recorded
+     */
+    @Override
+    public String getModuleLocation(final String moduleDir) {
+        if (!moduleLocations.containsKey(moduleDir)) {
+            moduleLocations.put(moduleDir, delegate.getModuleLocation(moduleDir));
+        }
+        return moduleLocations.get(moduleDir);
+    }
+
+    /**
+     * Return a relocated forced-selection window, asking the wrapped reader once per distinct
+     * question: consumer schemas holding the same baseline build share the comparison. A null
+     * answer is remembered too.
+     *
+     * @param rangePaths the workspace-relative paths the commit range from the baseline listed
+     * @param baseLocation the baseline build's tree root
+     * @param baseCommit the commit the baseline build was published at
+     * @param currentLocation the publishing build's tree root
+     * @param otherLocations the other trees whose range paths are dropped
+     * @return the window as workspace-relative paths, or null when the trees cannot be compared
+     */
+    @Override
+    public Set<String> relocateChangedFilePaths(final Set<String> rangePaths, final String baseLocation,
+                                                final String baseCommit, final String currentLocation,
+                                                final Set<String> otherLocations) {
+        List<Object> key = key(new HashSet<>(rangePaths), baseLocation, baseCommit, currentLocation,
+                new HashSet<>(otherLocations));
+        if (!relocatedChangedPaths.containsKey(key)) {
+            Set<String> paths = delegate.relocateChangedFilePaths(rangePaths, baseLocation, baseCommit,
+                    currentLocation, otherLocations);
+            relocatedChangedPaths.put(key, paths != null ? Collections.unmodifiableSet(paths) : null);
+        }
+        return relocatedChangedPaths.get(key);
+    }
+
+    /**
+     * Return content read across two trees, asking the wrapped reader once per distinct question.
+     * A null answer is remembered too.
+     *
+     * @param paths the workspace-relative paths to load
+     * @param baseLocation the baseline build's tree root
+     * @param baseCommit the commit the baseline build was published at
+     * @param currentLocation the publishing build's tree root
+     * @return one entry per requested path, or null when the content cannot be read across locations
+     */
+    @Override
+    public Map<String, FileContentPair> loadFileContentsFromLocation(final Set<String> paths,
+                                                                     final String baseLocation,
+                                                                     final String baseCommit,
+                                                                     final String currentLocation) {
+        List<Object> key = key(new HashSet<>(paths), baseLocation, baseCommit, currentLocation);
+        if (!relocatedContents.containsKey(key)) {
+            Map<String, FileContentPair> contents = delegate.loadFileContentsFromLocation(paths, baseLocation,
+                    baseCommit, currentLocation);
+            relocatedContents.put(key, contents != null ? Collections.unmodifiableMap(contents) : null);
+        }
+        return relocatedContents.get(key);
     }
 
     /**

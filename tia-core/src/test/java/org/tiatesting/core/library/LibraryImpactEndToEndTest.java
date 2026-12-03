@@ -82,13 +82,13 @@ class LibraryImpactEndToEndTest {
         LibraryPublishStamper stamper = new LibraryPublishStamper();
         File jar1 = jarFile("build-1");
         stamper.stampPublish(dataStore, new StubVCSReader("c0"), LIB, "1.0.0-SNAPSHOT", jar1.getAbsolutePath(),
-                StaticTestSelectionConfig.EMPTY, Collections.<String>emptyList(), "test");
+                StaticTestSelectionConfig.EMPTY, Collections.<String>emptyList(), "test", null);
 
         // PUBLISH: the second publish diffs baseline c0 -> HEAD and stamps the changed method
         File jar2 = jarFile("build-2");
         LibraryPublishStamper.PublishStampResult stamp = stamper.stampPublish(dataStore,
                 new StubVCSReader("c1", libraryDiff()), LIB, "1.0.0-SNAPSHOT", jar2.getAbsolutePath(),
-                StaticTestSelectionConfig.EMPTY, Collections.<String>emptyList(), "test");
+                StaticTestSelectionConfig.EMPTY, Collections.<String>emptyList(), "test", null);
         assertEquals(LibraryPublishStamper.PublishStampResult.Outcome.STAMPED, stamp.getOutcome());
         assertEquals(2L, stamp.getPublishSeq());
         assertEquals(Collections.singleton(METHOD_ID), stamp.getStampedMethodIds());
@@ -251,10 +251,10 @@ class LibraryImpactEndToEndTest {
         long[] editChangelists = {475L, 490L};
         stamper.stampPublish(dataStore, new ChangelistVCSReader(470L, editChangelists), LIB, "1.0",
                 jarFile("build-470").getAbsolutePath(), StaticTestSelectionConfig.EMPTY,
-                Collections.<String>emptyList(), "test");
+                Collections.<String>emptyList(), "test", null);
         File jar480 = jarFile("build-480");
         stamper.stampPublish(dataStore, new ChangelistVCSReader(480L, editChangelists), LIB, "1.1",
-                jar480.getAbsolutePath(), StaticTestSelectionConfig.EMPTY, Collections.<String>emptyList(), "test");
+                jar480.getAbsolutePath(), StaticTestSelectionConfig.EMPTY, Collections.<String>emptyList(), "test", null);
         PendingLibraryImpactedMethodsDrainer.DrainOutcome outcome =
                 new PendingLibraryImpactedMethodsDrainer().drainPendingMethods(
                         dataStore, configResolving("1.1", jar480.getAbsolutePath()),
@@ -269,7 +269,7 @@ class LibraryImpactEndToEndTest {
         LibraryPublishStamper.PublishStampResult stamp = stamper.stampPublish(dataStore,
                 new ChangelistVCSReader(510L, editChangelists), LIB, "1.2",
                 jarFile("build-510").getAbsolutePath(), StaticTestSelectionConfig.EMPTY,
-                Collections.<String>emptyList(), "test");
+                Collections.<String>emptyList(), "test", null);
 
         // then the method edited at 490 is stamped, because the consumer's jar does not contain it
         assertEquals(Collections.singleton(METHOD_ID), stamp.getStampedMethodIds());
@@ -292,14 +292,14 @@ class LibraryImpactEndToEndTest {
         LibraryPublishStamper stamper = new LibraryPublishStamper();
         stamper.stampPublish(dataStore, new StubVCSReader("c0"), LIB, "1.0.0-SNAPSHOT",
                 jarFile("line-a-seed").getAbsolutePath(), StaticTestSelectionConfig.EMPTY,
-                Collections.<String>emptyList(), "lineA");
+                Collections.<String>emptyList(), "lineA", null);
         File jarA = jarFile("line-a-build");
         stamper.stampPublish(dataStore, new StubVCSReader("c1", libraryDiff()), LIB, "1.0.0-SNAPSHOT",
-                jarA.getAbsolutePath(), StaticTestSelectionConfig.EMPTY, Collections.<String>emptyList(), "lineA");
+                jarA.getAbsolutePath(), StaticTestSelectionConfig.EMPTY, Collections.<String>emptyList(), "lineA", null);
         LibraryPublishStamper.PublishStampResult lineBStamp = stamper.stampPublish(dataStore,
                 new StubVCSReader("c2", libraryDiff()), LIB, "2.0.0-SNAPSHOT",
                 jarFile("line-b-build").getAbsolutePath(), StaticTestSelectionConfig.EMPTY,
-                Collections.<String>emptyList(), "lineB");
+                Collections.<String>emptyList(), "lineB", null);
         assertEquals(LibraryPublishStamper.PublishStampResult.Outcome.STAMPED, lineBStamp.getOutcome());
         assertEquals(2, dataStore.readPendingLibraryImpactedMethods(LIB).size());
 
@@ -325,7 +325,7 @@ class LibraryImpactEndToEndTest {
         LibraryPublishStamper.PublishStampResult later = stamper.stampPublish(dataStore,
                 new StubVCSReader("c3", libraryDiff()), LIB, "2.0.0-SNAPSHOT",
                 jarFile("line-b-build-2").getAbsolutePath(), StaticTestSelectionConfig.EMPTY,
-                Collections.<String>emptyList(), "lineB");
+                Collections.<String>emptyList(), "lineB", null);
         assertEquals(LibraryPublishStamper.PublishStampResult.Outcome.STAMPED, later.getOutcome());
         assertEquals(2, dataStore.readPendingLibraryImpactedMethods(LIB).size());
         PendingLibraryImpactedMethodsDrainer.DrainOutcome nextRun =
@@ -355,7 +355,7 @@ class LibraryImpactEndToEndTest {
         LibraryPublishStamper stamper = new LibraryPublishStamper();
         stamper.stampPublish(dataStore, new StubVCSReader("c0"), LIB, "1.0.0-SNAPSHOT",
                 jarFile("line-a-seed").getAbsolutePath(), StaticTestSelectionConfig.EMPTY,
-                Collections.<String>emptyList(), "lineA");
+                Collections.<String>emptyList(), "lineA", null);
         TrackedLibrary following = dataStore.readTrackedLibraries().get(LIB);
         following.setFollowedLine("lineA");
         dataStore.persistTrackedLibrary(following);
@@ -363,7 +363,7 @@ class LibraryImpactEndToEndTest {
         assertEquals(LibraryPublishStamper.PublishStampResult.Outcome.STAMPED,
                 stamper.stampPublish(dataStore, new StubVCSReader("c2", libraryDiff()), LIB, "2.0.0-SNAPSHOT",
                         jarB.getAbsolutePath(), StaticTestSelectionConfig.EMPTY,
-                        Collections.<String>emptyList(), "lineB").getOutcome());
+                        Collections.<String>emptyList(), "lineB", null).getOutcome());
         assertEquals(1, dataStore.readPendingLibraryImpactedMethods(LIB).size());
         Map<String, TestSuiteTracker> tracked = dataStore.getTiaData().getTestSuitesTracked();
 
@@ -388,13 +388,13 @@ class LibraryImpactEndToEndTest {
         File jarB2 = jarFile("line-b-build-2");
         LibraryPublishStamper.PublishStampResult nextB = stamper.stampPublish(dataStore,
                 new StubVCSReader("c3", libraryDiff()), LIB, "2.0.0-SNAPSHOT", jarB2.getAbsolutePath(),
-                StaticTestSelectionConfig.EMPTY, Collections.<String>emptyList(), "lineB");
+                StaticTestSelectionConfig.EMPTY, Collections.<String>emptyList(), "lineB", null);
         assertEquals(LibraryPublishStamper.PublishStampResult.Outcome.STAMPED, nextB.getOutcome());
         assertEquals(Collections.singleton(METHOD_ID), nextB.getStampedMethodIds());
         assertEquals(LibraryPublishStamper.PublishStampResult.Outcome.STAMPED,
                 stamper.stampPublish(dataStore, new StubVCSReader("c4", libraryDiff()), LIB, "1.0.0-SNAPSHOT",
                         jarFile("line-a-build-2").getAbsolutePath(), StaticTestSelectionConfig.EMPTY,
-                        Collections.<String>emptyList(), "lineA").getOutcome());
+                        Collections.<String>emptyList(), "lineA", null).getOutcome());
         PendingLibraryImpactedMethodsDrainer.DrainOutcome preciseRun =
                 new PendingLibraryImpactedMethodsDrainer().drainPendingMethods(
                         dataStore, configResolving("2.0.0-SNAPSHOT", jarB2.getAbsolutePath()),
@@ -422,7 +422,7 @@ class LibraryImpactEndToEndTest {
         LibraryPublishStamper stamper = new LibraryPublishStamper();
         File jar140 = jarFile("release-1.4.0");
         stamper.stampPublish(dataStore, new StubVCSReader("c140"), LIB, "1.4.0", jar140.getAbsolutePath(),
-                StaticTestSelectionConfig.EMPTY, Collections.<String>emptyList(), "release/1.4.0");
+                StaticTestSelectionConfig.EMPTY, Collections.<String>emptyList(), "release/1.4.0", null);
         persistWithDrainResult(new PendingLibraryImpactedMethodsDrainer().drainPendingMethods(dataStore,
                 configResolving("1.4.0", jar140.getAbsolutePath()), dataStore.getTiaData().getTestSuitesTracked(),
                 true).getDrainResult(), "s1");
@@ -430,7 +430,7 @@ class LibraryImpactEndToEndTest {
         File jar141 = jarFile("release-1.4.1");
         LibraryPublishStamper.PublishStampResult release141 = stamper.stampPublish(dataStore,
                 new StubVCSReader("c141", libraryDiff()), LIB, "1.4.1", jar141.getAbsolutePath(),
-                StaticTestSelectionConfig.EMPTY, Collections.<String>emptyList(), "release/1.4.1");
+                StaticTestSelectionConfig.EMPTY, Collections.<String>emptyList(), "release/1.4.1", null);
         assertEquals(Collections.singleton(METHOD_ID), release141.getStampedMethodIds());
 
         // when

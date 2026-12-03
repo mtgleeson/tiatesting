@@ -53,6 +53,8 @@ public final class LibraryPublishFanOut {
      * @param publishingSourceDirs the publishing module's own source roots
      * @param publishingBranch the branch the publishing workspace identifies as, or null when
      *                         unknown; the source line on a VCS where a branch is the line
+     * @param publishingModuleDir the publishing module's absolute directory, or null when unknown;
+     *                            its VCS location is recorded on each ledger row
      * @return what each schema recorded, and which failed
      */
     public FanOutResult stampEachSchema(final List<String> schemas, final SchemaDataStores dataStores,
@@ -60,7 +62,8 @@ public final class LibraryPublishFanOut {
                                         final String publishedVersion, final String jarFilePath,
                                         final StaticTestSelectionConfig staticConfig,
                                         final List<String> publishingSourceDirs,
-                                        final String publishingBranch) {
+                                        final String publishingBranch,
+                                        final String publishingModuleDir) {
         Map<String, PublishStampResult> stamped = new LinkedHashMap<>();
         Map<String, String> failed = new LinkedHashMap<>();
         VCSReader publishScopedReader = new PublishScopedVCSReader(vcsReader);
@@ -68,7 +71,7 @@ public final class LibraryPublishFanOut {
             try (DataStore dataStore = dataStores.open(schema)) {
                 PublishStampResult result = new LibraryPublishStamper().stampPublish(dataStore, publishScopedReader,
                         groupArtifact, publishedVersion, jarFilePath, staticConfig, publishingSourceDirs,
-                        publishingBranch);
+                        publishingBranch, publishingModuleDir);
                 log.info("Tia publish stamp for {} {} into schema {}: {} (seq {}, {} methods).", groupArtifact,
                         publishedVersion, schema, result.getOutcome(), result.getPublishSeq(),
                         result.getStampedMethodIds().size());

@@ -213,13 +213,13 @@ class PostgresSchemaMigrationTest {
     }
 
     /**
-     * A schema whose ledger predates the stamp baseline column gets it added; the existing row has
-     * none and a new row holds its value.
+     * A schema whose ledger predates the release line columns gets both added; the existing row has
+     * neither value and a new row holds both.
      *
      * @throws Exception if the database work fails
      */
     @Test
-    void existingPostgresSchemaMissingTheStampBaselineColumnGetsItAdded() throws Exception {
+    void existingPostgresSchemaMissingTheReleaseLineColumnsGetsThemAdded() throws Exception {
         // given
         DataStore creator = DataStoreFactory.fromConfig(null, POSTGRES_URL, POSTGRES_USER, POSTGRES_PASSWORD,
                 null, BRANCH, null);
@@ -230,6 +230,8 @@ class PostgresSchemaMigrationTest {
         creator.close();
         executeInBranchSchema("ALTER TABLE " + TiaSchema.TABLE_TIA_LIBRARY_PUBLISH + " DROP COLUMN "
                 + TiaSchema.COL_STAMP_BASELINE_COMMIT);
+        executeInBranchSchema("ALTER TABLE " + TiaSchema.TABLE_TIA_LIBRARY_PUBLISH + " DROP COLUMN "
+                + TiaSchema.COL_MODULE_ROOT);
 
         // when
         postgresStore = DataStoreFactory.fromConfig(null, POSTGRES_URL, POSTGRES_USER, POSTGRES_PASSWORD,
@@ -237,13 +239,16 @@ class PostgresSchemaMigrationTest {
         postgresStore.getTiaData();
         LibraryPublish publish = new LibraryPublish("com.example:lib", "1.1", "H2", "c2", 2L);
         publish.setStampBaselineCommit("c1");
+        publish.setModuleRoot("//libs/widget/releases/1.1");
         postgresStore.persistLibraryPublish(publish, Collections.<Integer>emptySet(),
                 Collections.<PendingLibraryForcedSelection>emptyList());
 
         // then
         List<LibraryPublish> ledger = postgresStore.readLibraryPublishes("com.example:lib");
         assertNull(ledger.get(0).getStampBaselineCommit());
+        assertNull(ledger.get(0).getModuleRoot());
         assertEquals("c1", ledger.get(1).getStampBaselineCommit());
+        assertEquals("//libs/widget/releases/1.1", ledger.get(1).getModuleRoot());
     }
 
     @Test

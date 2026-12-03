@@ -105,6 +105,9 @@ public class LibraryPublishStamper {
      * @param publishingBranch the branch the publishing workspace identifies as (its workspace
      *                         identity's branch), or null when unknown. It is the source line on a
      *                         VCS where a branch is the line; a VCS with a path-based line ignores it.
+     * @param publishingModuleDir the absolute directory of the library module being published, or
+     *                            null when unknown. Its VCS location is recorded on the ledger row
+     *                            as the module root.
      * @return the outcome, the assigned publish sequence (0 when skipped), the stamped method ids
      *         and any forced-selection batches recorded from the library's static rules.
      */
@@ -112,7 +115,8 @@ public class LibraryPublishStamper {
                                            String publishedVersion, String jarFilePath,
                                            final StaticTestSelectionConfig staticConfig,
                                            final List<String> publishingSourceDirs,
-                                           final String publishingBranch) {
+                                           final String publishingBranch,
+                                           final String publishingModuleDir) {
         Map<String, TrackedLibrary> trackedLibraries = dataStore.readTrackedLibraries();
         TrackedLibrary tracked = trackedLibraries.get(groupArtifact);
         if (tracked == null) {
@@ -133,6 +137,7 @@ public class LibraryPublishStamper {
         LibraryPublish publish = new LibraryPublish(groupArtifact, publishedVersion, jarHash,
                 headCommit, System.currentTimeMillis());
         publish.setSourceLine(sourceLine);
+        publish.setModuleRoot(publishingModuleDir != null ? vcsReader.getModuleLocation(publishingModuleDir) : null);
 
         if (tracked.getMappingBaselineCommit() == null) {
             long seq = dataStore.persistLibraryPublish(publish, Collections.emptySet(),
@@ -146,7 +151,9 @@ public class LibraryPublishStamper {
         }
 
         List<LibraryPublish> ledger = dataStore.readLibraryPublishes(groupArtifact);
-        String previousPublishCommit = resolvePreviousPublishCommit(ledger, tracked, sourceLine);
+        LibraryPublish previousPublish = findPreviousPublishOnLine(ledger, sourceLine);
+        String previousPublishCommit = previousPublish != null
+                ? previousPublish.getCommitValue() : tracked.getMappingBaselineCommit();
         LibraryPublish baselinePublish = findBaselinePublish(ledger, tracked.getMappingBaselineCommit(), sourceLine);
         ImpactedMethods impacted = findImpactedMethodsSinceBaseline(dataStore, vcsReader, tracked,
                 previousPublishCommit, publishingSourceDirs, sourceLine, baselinePublish);
@@ -154,8 +161,11 @@ public class LibraryPublishStamper {
         if (impacted.complete) {
             publish.setStampBaselineCommit(tracked.getMappingBaselineCommit());
         }
+        VCSReader ruleReader = previousPublish == null
+                ? readerForFirstPublishOnLine(vcsReader, tracked, publish, sourceLine, baselinePublish, ledger)
+                : vcsReader;
         List<PendingLibraryForcedSelection> forcedSelections = evaluateForcedSelections(
-                vcsReader, tracked, previousPublishCommit, publishedVersion, staticConfig, trackedLibraries.keySet());
+                ruleReader, tracked, previousPublishCommit, publishedVersion, staticConfig, trackedLibraries.keySet());
         long seq = dataStore.persistLibraryPublish(publish, impactedMethods, forcedSelections);
         log.info("Stamped publish of library '{}' version '{}' at seq {} with {} impacted methods and {} forced-selection rule(s).",
                 groupArtifact, publishedVersion, seq, impactedMethods.size(), forcedSelections.size());
@@ -163,11 +173,11 @@ public class LibraryPublishStamper {
     }
 
     /**
-     * Resolve the commit of the library's most recent publish on the publishing line - the "from"
-     * side of the dedup filter's Diff 2. Publishes from other lines are skipped: measuring "since
-     * the previous publish" from another line's publish would filter out this line's own earlier
-     * edits. When the line has no earlier publish it falls back to the mapping baseline, which
-     * makes the filter a no-op.
+     * Find the library's most recent publish on the publishing line - the "from" side of the dedup
+     * filter's Diff 2 and of the static rules' window. Publishes from other lines are skipped:
+     * measuring "since the previous publish" from another line's publish would filter out this
+     * line's own earlier edits. When the line has no earlier publish the caller measures from the
+     * mapping baseline, which makes the filter a no-op.
      *
      * <p>When the publishing line is known, rows with no recorded line (written before lines were
      * recorded) are skipped too. Otherwise every new line - each versioned release branch - would
@@ -175,22 +185,60 @@ public class LibraryPublishStamper {
      * one can only make the stamp larger, since Diff 2 only removes methods.
      *
      * @param ledger the library's publish ledger in this schema, in sequence order.
-     * @param tracked the tracked library, used for the baseline fallback.
      * @param sourceLine the publishing line, or null when unknown (then every row matches).
-     * @return the previous same-line publish's commit, or the mapping baseline when there is none.
+     * @return the previous same-line publish, or null when the line has none.
      */
-    private String resolvePreviousPublishCommit(List<LibraryPublish> ledger, TrackedLibrary tracked,
-                                                String sourceLine) {
+    private static LibraryPublish findPreviousPublishOnLine(List<LibraryPublish> ledger, String sourceLine) {
         for (int i = ledger.size() - 1; i >= 0; i--) {
             String rowLine = ledger.get(i).getSourceLine();
             if (sourceLine != null && rowLine == null) {
                 continue;
             }
             if (SourceLines.matches(rowLine, sourceLine)) {
-                return ledger.get(i).getCommitValue();
+                return ledger.get(i);
             }
         }
-        return tracked.getMappingBaselineCommit();
+        return null;
+    }
+
+    /**
+     * Choose the reader the static rules of a line's first publish are evaluated through. Their
+     * window is measured from the mapping baseline; when the baseline build was published from
+     * another tree - the previous release's own release branch - the commit range would list every
+     * file this release was created with. Given both builds' module roots, the window is instead
+     * measured across the relocation (see {@link RelocatedPublishVCSReader}), leaving out changes
+     * under the trees of the library's other ledger builds - another release created after the
+     * baseline, when a consumer skipped it. Otherwise the reader is used as it is.
+     *
+     * @param vcsReader the publish's reader
+     * @param tracked the tracked library, whose mapping baseline the window starts at
+     * @param publish the publish being stamped, carrying its source line and module root
+     * @param sourceLine the publishing line, or null when unknown
+     * @param baselinePublish the baseline build's ledger row, or null when unknown
+     * @param ledger the library's publish ledger in this schema, whose module roots name its trees
+     * @return the reader to evaluate the static rules through
+     */
+    private static VCSReader readerForFirstPublishOnLine(VCSReader vcsReader, TrackedLibrary tracked,
+                                                         LibraryPublish publish, String sourceLine,
+                                                         LibraryPublish baselinePublish,
+                                                         List<LibraryPublish> ledger) {
+        if (baselinePublish == null || sourceLine == null || baselinePublish.getSourceLine() == null
+                || baselinePublish.getSourceLine().equals(sourceLine)) {
+            return vcsReader;
+        }
+        Relocation relocation = Relocation.between(baselinePublish.getModuleRoot(), publish.getModuleRoot());
+        if (relocation == null) {
+            return vcsReader;
+        }
+        log.info("Library '{}' was published from {}; its static rules see what changed since the baseline build "
+                + "(seq {}) by comparing the two trees.", tracked.getGroupArtifact(), relocation,
+                baselinePublish.getPublishSeq());
+        List<String> moduleRoots = new ArrayList<>(ledger.size());
+        for (LibraryPublish row : ledger) {
+            moduleRoots.add(row.getModuleRoot());
+        }
+        return new RelocatedPublishVCSReader(vcsReader, relocation, tracked.getMappingBaselineCommit(),
+                Relocation.treesOfOtherBuilds(moduleRoots, publish.getModuleRoot()));
     }
 
     /**

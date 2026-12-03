@@ -551,6 +551,46 @@ Two things about the evaluation are worth calling out:
   `filePathPattern` (e.g. anchor it to the module's path prefix). This mirrors how the source
   project's own static rules are evaluated repo-wide.
 
+**A release's first publish from a relocated tree (Perforce).** A library released from one
+branch per version has no earlier publish on a new release's line, so its window starts at the
+consumer's baseline build - the previous release, in another tree. Measured as a changelist range,
+that window would include the change that created the release branch, so every file on the new
+path (every SQL migration, the POM) would count as changed and the rules would fire on every
+release. A POM would also read as newly added, since it did not exist at that path at the baseline,
+so even a version-only bump would look functional.
+
+Each ledger row therefore records the publishing module's location (`module_root`: the module
+directory's depot path, one `p4 where`; null on Git). When a line's first publish and its baseline
+build both have one, the **relocation** between them is found by stripping the trailing path
+segments the two module roots share: `//libs/billing/releases/1.4.0/billing-core` and
+`//libs/billing/releases/1.4.1/billing-core` give the trees `//libs/billing/releases/1.4.0` and
+`//libs/billing/releases/1.4.1`, so the release's parent POM and sibling files fall inside them.
+The rules then see:
+
+- under the release tree, only the files that differ by content from the baseline tree (one
+  `p4 diff2 -q`, all file types), including a file removed since the baseline at the path it would
+  have;
+- outside it, the changelist range as before, so other changes in the client view still reach the
+  rules - except changes under the library's **other trees**: the tree of every other ledger row
+  with a module root, derived against the release the same way (another release branch, the
+  development line, and the baseline tree itself). Those changes belong to other builds, and this
+  release's own content is already measured by the tree comparison. Without this, a consumer that
+  skipped a release would see that release's branching and edits in the next one's window. A tree
+  that contains the release's tree is never treated as another tree. Which range paths lie inside
+  any tree is decided by their own depot paths, not by the local layout;
+- for each changed POM, its "before" side read from the same path below the baseline tree (by
+  depot path, so the old release need not be in the client view). A version-only bump is inert.
+
+Anything unknown - a baseline row written before `module_root` existed, trees that share no file,
+a failed `p4 diff2` - falls back to the changelist range: more is selected, never less. A later
+publish on the same release line measures from its own previous publish, in the same tree, so it
+is unaffected. Git needs none of this: its window is a commit diff, which spans branches.
+
+Known limitations: the first release each library publishes after this was deployed still sees the
+changelist range, because its baseline build's row has no module root. A release branch that was
+created but never published is not on the ledger, so its changes stay in a later release's window
+(over-selection only).
+
 The consumer's drain resolves each pending forced batch exactly like it resolves method stamps:
 gated on `publishSeq <= resolvedSeq` against the build the consumer actually holds, with the same
 hold rules (unresolved build, downgrade). Once gated in, the batch is resolved against the

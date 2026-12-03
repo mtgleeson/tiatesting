@@ -54,6 +54,11 @@ public class LibraryPublish {
      * source-lines section of the library publish-time stamping chapter in {@code WIKI.md}.
      */
     private String stampBaselineCommit;
+    /**
+     * The publishing module's directory as the VCS names it (a depot path on Perforce), or null.
+     * See the source-lines section of the library publish-time stamping chapter in {@code WIKI.md}.
+     */
+    private String moduleRoot;
 
     public LibraryPublish() {
     }
@@ -112,6 +117,26 @@ public class LibraryPublish {
      */
     public void setStampBaselineCommit(String stampBaselineCommit) {
         this.stampBaselineCommit = stampBaselineCommit;
+    }
+
+    /**
+     * The publishing module's directory as the VCS names it - a depot path on Perforce. Two
+     * publishes' module roots give the relocation between a release's location and its baseline
+     * build's, which a release's first forced-selection window is measured across.
+     *
+     * @return the module root, or null when unknown or not recorded by the VCS
+     */
+    public String getModuleRoot() {
+        return moduleRoot;
+    }
+
+    /**
+     * Record the publishing module's directory as the VCS names it.
+     *
+     * @param moduleRoot the module root, or null when unknown
+     */
+    public void setModuleRoot(String moduleRoot) {
+        this.moduleRoot = moduleRoot;
     }
 
     public String getGroupArtifact() {
