@@ -128,7 +128,10 @@ nothing for it.
 
 **Per-line previous publish.** Diff 2's "since the previous publish" is measured from the
 previous publish on the publishing line. Measuring from another line's publish would filter out
-this line's own earlier edits.
+this line's own earlier edits. Rows written before lines were recorded are skipped as well. Every
+new line (each versioned release branch) would otherwise be measured from the newest such row, and
+its stamp would never count as complete for a precise line switch. Skipping one can only add to
+a stamp or to the forced-selection window, never remove from it.
 
 **Ambiguous matches.** When several ledger rows match the resolved jar's hash or release version
 (two lines can publish the same version), a row on the followed line is preferred, then the

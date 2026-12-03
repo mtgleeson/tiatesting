@@ -541,7 +541,7 @@ class LibraryPublishStamperTest {
 
     /**
      * Build and persist a tracked library with a mapping baseline and one previous publish ledger
-     * row, for tests exercising the since-previous-publish forced-selection scope: the previous
+     * row on the line the stub reader reports for these tests ({@code "test"}), for tests exercising the since-previous-publish forced-selection scope: the previous
      * publish commit is what {@link LibraryPublishStamper} diffs {@code getChangedFilePaths} from.
      *
      * @param sourceDir the library's absolute source dir, used as both project dir and source dirs CSV.
@@ -554,8 +554,7 @@ class LibraryPublishStamperTest {
         TrackedLibrary lib = new TrackedLibrary(LIB, sourceDir, sourceDir);
         lib.setMappingBaselineCommit(baselineCommit);
         dataStore.persistTrackedLibrary(lib);
-        dataStore.persistLibraryPublish(new LibraryPublish(LIB, "1.1.0", "h", previousPublishCommit, 1L),
-                Collections.<Integer>emptySet(), Collections.<PendingLibraryForcedSelection>emptyList());
+        persistPublishOnLine("1.1.0", previousPublishCommit, "test");
         return lib;
     }
 
@@ -864,6 +863,32 @@ class LibraryPublishStamperTest {
         assertTrue(result.getStampedMethodIds().isEmpty());
         assertTrue(dataStore.readPendingLibraryImpactedMethods(LIB).isEmpty());
         assertEquals("c140", dataStore.readLibraryPublishes(LIB).get(1).getStampBaselineCommit());
+    }
+
+    /**
+     * A ledger row written before source lines were recorded does not count as the previous
+     * publish on a known line: a fresh release line would otherwise always fall back to that row,
+     * trim its stamp against it and never record a complete stamp.
+     */
+    @Test
+    void publishWithNoRecordedLineIsNotThePreviousPublishOnAKnownLine() {
+        // given
+        TrackedLibrary lib = new TrackedLibrary(LIB, "/projects/lib", LIB_SRC_DIR);
+        lib.setMappingBaselineCommit("c140");
+        dataStore.persistTrackedLibrary(lib);
+        persistPublishOnLine("1.0", "c100", null);
+        persistPublishOnLine("1.4.0", "c140", "//libA/releases/1.4.0/src");
+        StubVCSReader reader = new StubVCSReader("c141", diffFor(LIB_FILE_KEY))
+                .onLine("//libA/releases/1.4.1/src")
+                .fromLine("//libA/releases/1.4.0/src", Collections.singleton(diffFor(LIB_FILE_KEY)));
+
+        // when
+        PublishStampResult result = stamper.stampPublish(dataStore, reader, LIB, "1.4.1", null,
+                StaticTestSelectionConfig.EMPTY, Collections.<String>emptyList(), "test");
+
+        // then
+        assertEquals(Collections.singleton(METHOD_LIB), result.getStampedMethodIds());
+        assertEquals("c140", dataStore.readLibraryPublishes(LIB).get(2).getStampBaselineCommit());
     }
 
     /**

@@ -169,15 +169,24 @@ public class LibraryPublishStamper {
      * edits. When the line has no earlier publish it falls back to the mapping baseline, which
      * makes the filter a no-op.
      *
+     * <p>When the publishing line is known, rows with no recorded line (written before lines were
+     * recorded) are skipped too. Otherwise every new line - each versioned release branch - would
+     * fall back to such a row, be trimmed against it and never record a complete stamp. Skipping
+     * one can only make the stamp larger, since Diff 2 only removes methods.
+     *
      * @param ledger the library's publish ledger in this schema, in sequence order.
      * @param tracked the tracked library, used for the baseline fallback.
-     * @param sourceLine the publishing line, or null when unknown (matches every row).
+     * @param sourceLine the publishing line, or null when unknown (then every row matches).
      * @return the previous same-line publish's commit, or the mapping baseline when there is none.
      */
     private String resolvePreviousPublishCommit(List<LibraryPublish> ledger, TrackedLibrary tracked,
                                                 String sourceLine) {
         for (int i = ledger.size() - 1; i >= 0; i--) {
-            if (SourceLines.matches(ledger.get(i).getSourceLine(), sourceLine)) {
+            String rowLine = ledger.get(i).getSourceLine();
+            if (sourceLine != null && rowLine == null) {
+                continue;
+            }
+            if (SourceLines.matches(rowLine, sourceLine)) {
                 return ledger.get(i).getCommitValue();
             }
         }
