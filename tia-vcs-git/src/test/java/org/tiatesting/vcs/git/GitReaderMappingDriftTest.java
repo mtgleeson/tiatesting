@@ -14,9 +14,7 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.util.Arrays;
 import java.util.Collections;
-import java.util.LinkedHashMap;
 import java.util.List;
-import java.util.Map;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -24,10 +22,12 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
  * Verifies {@link GitReader#findMappingDrift} (delegating to {@link GitDiffAnalyzer})
- * against a throwaway on-disk Git repository: a locally changed file whose blob at {@code HEAD}
- * differs from its blob at the stored commit is reported with the commits that touched it on each
- * side of the merge base (behind, ahead or both), an unchanged blob is not reported, and a stored
- * commit not in the repository is reported as not found.
+ * against a throwaway on-disk Git repository. The local diff is taken from the merge base of
+ * {@code HEAD} and the stored commit, so a locally changed file drifts only when its blob there
+ * differs from its blob at the stored commit; it is reported with the stored-side commits that
+ * touched it. A workspace at or ahead of the stored commit never drifts (its own commits are in the
+ * diff instead), an unchanged blob is not reported, and a stored commit not in the repository is
+ * reported as not found.
  */
 class GitReaderMappingDriftTest {
 
@@ -93,10 +93,10 @@ class GitReaderMappingDriftTest {
     }
 
     @Test
-    void workspaceAheadReportsTheCommitsTheMappingDoesNotHave() throws Exception {
+    void workspaceAheadHasNoDriftBecauseTheLocalDiffStartsAtTheStoredCommit() throws Exception {
         // given - the mapping is at A and the workspace is at C; B edited Foo and C edited Bar
         String storedCommit = commitFiles("A", FOO, "foo-a", BAR, "bar-a");
-        String commitB = commitFiles("B", FOO, "foo-b");
+        commitFiles("B", FOO, "foo-b");
         commitFiles("C", BAR, "bar-c");
         writeFile(FOO, "foo-local");
 
@@ -106,9 +106,9 @@ class GitReaderMappingDriftTest {
             MappingDrift drift = reader.findMappingDrift(storedCommit,
                     Collections.singletonList(localDiff(FOO)));
 
-            // then - only B touched Foo
+            // then - the local base is A, the mapped version, so B's edit is in the diff instead
             assertTrue(drift.isBaselineFound());
-            assertEquals(Collections.singletonMap(FOO, ahead(abbreviate(commitB))), drift.getDriftByFetchKey());
+            assertTrue(drift.getDriftByFetchKey().isEmpty());
         } finally {
             reader.close();
         }
@@ -149,7 +149,7 @@ class GitReaderMappingDriftTest {
             MappingDrift drift = reader.findMappingDrift(storedCommit,
                     Collections.singletonList(localDiff(FOO)));
 
-            // then - Foo at HEAD is the mapped version, so its line numbers still line up
+            // then - the local base is A, the mapped version, so its line numbers line up
             assertTrue(drift.getDriftByFetchKey().isEmpty());
         } finally {
             reader.close();
@@ -157,13 +157,13 @@ class GitReaderMappingDriftTest {
     }
 
     @Test
-    void workspaceWithLocalCommitsOnAnOlderBaseReportsBothSides() throws Exception {
+    void workspaceWithLocalCommitsOnAnOlderBaseReportsOnlyTheStoredSide() throws Exception {
         // given - main: A adds Foo/Bar, B edits Foo (the mapping is at B). The workspace branched
         // at A and committed its own edit to Bar, then edited both files locally.
         String commitA = commitFiles("A", FOO, "foo-a", BAR, "bar-a");
         String storedCommit = commitFiles("B", FOO, "foo-b");
         git.checkout().setCreateBranch(true).setName("feature").setStartPoint(commitA).call();
-        String localCommit = commitFiles("local", BAR, "bar-local-commit");
+        commitFiles("local", BAR, "bar-local-commit");
         writeFile(FOO, "foo-local");
         writeFile(BAR, "bar-local");
 
@@ -173,11 +173,10 @@ class GitReaderMappingDriftTest {
             MappingDrift drift = reader.findMappingDrift(storedCommit,
                     Arrays.asList(localDiff(FOO), localDiff(BAR)));
 
-            // then - Foo is missing B (upstream); Bar has the local commit the mapping doesn't
-            Map<String, MappingDrift.FileDrift> expected = new LinkedHashMap<>();
-            expected.put(FOO, behind(abbreviate(storedCommit)));
-            expected.put(BAR, ahead(abbreviate(localCommit)));
-            assertEquals(expected, drift.getDriftByFetchKey());
+            // then - the local base is A: Foo is missing B (upstream), while Bar is the same at A and
+            // B - its local commit is in the local diff rather than reported as drift
+            assertEquals(Collections.singletonMap(FOO, behind(abbreviate(storedCommit))),
+                    drift.getDriftByFetchKey());
         } finally {
             reader.close();
         }
@@ -222,14 +221,6 @@ class GitReaderMappingDriftTest {
      */
     private static MappingDrift.FileDrift behind(String... commits) {
         return new MappingDrift.FileDrift(Arrays.asList(commits), Collections.emptyList());
-    }
-
-    /**
-     * @param commits the commits in the workspace the mapping doesn't have, oldest first.
-     * @return an ahead-only file drift.
-     */
-    private static MappingDrift.FileDrift ahead(String... commits) {
-        return new MappingDrift.FileDrift(Collections.emptyList(), Arrays.asList(commits));
     }
 
     /**

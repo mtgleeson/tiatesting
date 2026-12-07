@@ -111,9 +111,11 @@ public interface VCSReader {
      * user-supplied regexes; the existing {@link #getDiffFiles} path remains the
      * input to method-level impact analysis and is unaffected.
      *
-     * @param baseChangeNum the current commit number stored in the mapping.
-     * @param checkLocalChanges when {@code true}, return paths for files modified in the
-     *                          local workspace rather than the commit range.
+     * @param baseChangeNum the current commit number stored in the mapping. In local mode a VCS
+     *                      may use it to find the workspace's base revision (Git diffs from where
+     *                      {@code HEAD}'s history meets it).
+     * @param checkLocalChanges when {@code true}, return paths for files changed in the local
+     *                          workspace rather than the commit range.
      * @return the set of changed file paths; never {@code null}, may be empty.
      */
     Set<String> getChangedFilePaths(final String baseChangeNum, final boolean checkLocalChanges);
@@ -127,16 +129,17 @@ public interface VCSReader {
      *
      * <p>For the commit range the "before" side is the file at {@code baseChangeNum} and the
      * "after" side is the file at head. For local changes the "before" side is the file at the
-     * workspace's base revision (Git {@code HEAD}, Perforce {@code #have}) and the "after" side is
-     * the working-copy file on disk. A side is
+     * workspace's base revision (Git: the merge base of {@code HEAD} and {@code baseChangeNum};
+     * Perforce: {@code #have}) and the "after" side is the working-copy file on disk. A side is
      * {@code null} when the file does not exist there.
      *
      * @param paths the repo-relative, forward-slash-normalised paths to load, in the same form
      *              {@link #getChangedFilePaths} returns.
      * @param baseChangeNum the current commit number stored in the mapping (the "before" baseline
-     *                      for the commit range; ignored when {@code checkLocalChanges} is {@code true}).
-     * @param checkLocalChanges whether to compare the workspace head against the working copy
-     *                          instead of the commit range.
+     *                      for the commit range; in local mode a VCS may use it to find the
+     *                      workspace's base revision).
+     * @param checkLocalChanges whether to compare the workspace's base revision against the
+     *                          working copy instead of the commit range.
      * @return one entry per requested path, keyed by the path as given; never {@code null}.
      */
     Map<String, FileContentPair> loadFileContents(final Set<String> paths, final String baseChangeNum,
