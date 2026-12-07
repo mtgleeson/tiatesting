@@ -45,11 +45,21 @@ public class GitDiffAnalyzer {
     private static final int ABBREVIATED_COMMIT_LENGTH = 8;
 
     /**
-     * Build the list of files that have changes either since the previously stored commit, or from local uncommited changes.
+     * The base commit of the local diff, resolved once per stored commit: the reader's head is
+     * fixed for its lifetime and every local-mode call in a run passes the same stored commit, so
+     * the merge-base walk runs once rather than once per call. See {@link #resolveLocalBase}.
+     */
+    private final Map<String, ObjectId> localBaseByStoredCommit = new HashMap<>();
+
+    /**
+     * Build the list of files that have changes either since the previously stored commit, or in the
+     * local workspace since the local base (see {@link #resolveLocalBase}): the developer's commits
+     * the mapping doesn't have plus their uncommitted edits.
      * Return the list of SourceFileDiffContext.
      *
      * @param gitContext object used to hold data about a Git repository being analysed by Tia.
-     * @param commitFrom the oldest commit number in the range being analysed
+     * @param commitFrom the oldest commit number in the range being analysed; for local changes, the
+     *                   stored commit the local base is resolved from
      * @param sourceAndTestDirs the list of source code and test files for the source project being analysed
      * @param checkLocalChanges should local changes be analyzed for test selection
      * @return list of SourceFileDiffContext for the files impacted in the given commit range to head
@@ -57,21 +67,19 @@ public class GitDiffAnalyzer {
     protected Set<SourceFileDiffContext> getDiffFiles(final GitContext gitContext, final String commitFrom,
                                                       final List<String> sourceAndTestDirs,
                                                       final boolean checkLocalChanges) {
-        ObjectId commitFromObjectId = getObjectId(gitContext, commitFrom);
-        ObjectId commitToObjectId = gitContext.getHeadObjectId();
-
         // get changes from the previously stored commit to HEAD - the diff list only, no content.
         // Content is loaded separately via loadContentForDiffs so the caller can restrict it to a
         // chosen subset of files.
         Set<SourceFileDiffContext> sourceFileDiffContexts = new HashSet<>();
 
         if (checkLocalChanges){
-            // get the local changes compared to local HEAD
-            sourceFileDiffContexts.addAll(getLocalChanges(gitContext, sourceAndTestDirs));
+            // get the local changes compared to where HEAD's history meets the stored commit's
+            sourceFileDiffContexts.addAll(getLocalChanges(gitContext, resolveLocalBase(gitContext, commitFrom),
+                    sourceAndTestDirs));
         } else {
             // get the changes since the CL that was last run with Tia
-            sourceFileDiffContexts.addAll(getChangesSinceLastRunCommit(gitContext, commitFromObjectId, commitToObjectId,
-                    sourceAndTestDirs));
+            sourceFileDiffContexts.addAll(getChangesSinceLastRunCommit(gitContext, getObjectId(gitContext, commitFrom),
+                    gitContext.getHeadObjectId(), sourceAndTestDirs));
         }
 
         return sourceFileDiffContexts;
@@ -81,7 +89,8 @@ public class GitDiffAnalyzer {
      * Load the before/after file content onto the given diff contexts, keyed by each context's
      * {@link SourceFileDiffContext#getVcsFetchKey() repo-relative fetch key}. For the commit-range
      * case the "before" is read at {@code commitFrom} and the "after" at head; for local changes
-     * the "before" is read at head and the "after" is the working-copy content read from disk.
+     * the "before" is read at the local base (see {@link #resolveLocalBase}) and the "after" is the
+     * working-copy content read from disk.
      *
      * @param gitContext the Git context (repository + head)
      * @param diffs the diff contexts to populate; may be empty
@@ -102,7 +111,7 @@ public class GitDiffAnalyzer {
 
         Repository repository = gitContext.getRepository();
         if (checkLocalChanges) {
-            readFileContentForVersion(repository, gitContext.getHeadObjectId(), true, diffsByPath);
+            readFileContentForVersion(repository, resolveLocalBase(gitContext, commitFrom), true, diffsByPath);
             readLocalFileContent(repository, false, diffsByPath);
         } else {
             ObjectId commitFromObjectId = getObjectId(gitContext, commitFrom);
@@ -119,10 +128,11 @@ public class GitDiffAnalyzer {
      * placeholder used by JGit for adds (old path) and deletes (new path) is excluded.
      *
      * @param gitContext object used to hold data about a Git repository being analysed by Tia.
-     * @param commitFrom the oldest commit number in the range being analysed; ignored when
-     *                   {@code checkLocalChanges} is {@code true}.
-     * @param checkLocalChanges when {@code true}, return paths for files modified in the
-     *                          local workspace rather than the commit range.
+     * @param commitFrom the oldest commit number in the range being analysed; for local changes,
+     *                   the stored commit the local base is resolved from (see
+     *                   {@link #resolveLocalBase}).
+     * @param checkLocalChanges when {@code true}, return paths for files changed between the local
+     *                          base and the working copy rather than the commit range.
      * @return the set of changed file paths; never {@code null}, may be empty.
      */
     protected Set<String> getChangedFilePaths(final GitContext gitContext, final String commitFrom,
@@ -135,9 +145,10 @@ public class GitDiffAnalyzer {
 
             List<DiffEntry> diffEntries;
             if (checkLocalChanges) {
-                AbstractTreeIterator commitTreeIterator = prepareTreeParser(repository, Constants.HEAD);
+                AbstractTreeIterator baseTreeIterator = prepareTreeParser(repository,
+                        resolveLocalBase(gitContext, commitFrom));
                 FileTreeIterator workTreeIterator = new FileTreeIterator(repository);
-                diffEntries = diffFormatter.scan(commitTreeIterator, workTreeIterator);
+                diffEntries = diffFormatter.scan(baseTreeIterator, workTreeIterator);
             } else {
                 ObjectId commitFromObjectId = getObjectId(gitContext, commitFrom);
                 ObjectId commitToObjectId = gitContext.getHeadObjectId();
@@ -158,15 +169,15 @@ public class GitDiffAnalyzer {
     /**
      * Load the "before" and "after" content of the given repo-relative paths. For the commit
      * range the "before" side is read from the tree at {@code commitFrom} and the "after" side
-     * from the tree at head; for local changes the "before" side is read at head and the "after"
-     * side from the working copy on disk. Each path is looked up directly in the commit tree
+     * from the tree at head; for local changes the "before" side is read at the local base (see
+     * {@link #resolveLocalBase}) and the "after" side from the working copy on disk. Each path is looked up directly in the commit tree
      * (no full tree walk), so the cost scales with the number of paths requested.
      *
      * @param gitContext the Git context (repository + head).
      * @param paths the repo-relative, forward-slash paths to load.
-     * @param commitFrom the commit the mapping is valid for (the commit-range "before"); ignored
-     *                   when {@code checkLocalChanges} is {@code true}.
-     * @param checkLocalChanges whether to compare head against the working copy.
+     * @param commitFrom the commit the mapping is valid for: the commit-range "before", or for
+     *                   local changes the stored commit the local base is resolved from.
+     * @param checkLocalChanges whether to compare the local base against the working copy.
      * @return one entry per requested path; a side is {@code null} when the file does not exist there.
      */
     Map<String, FileContentPair> loadFileContents(final GitContext gitContext, final Set<String> paths,
@@ -180,7 +191,7 @@ public class GitDiffAnalyzer {
         Map<String, String> oldContent;
         Map<String, String> newContent;
         if (checkLocalChanges) {
-            oldContent = readContentAtCommit(repository, gitContext.getHeadObjectId(), paths);
+            oldContent = readContentAtCommit(repository, resolveLocalBase(gitContext, commitFrom), paths);
             newContent = readWorkingCopyContent(repository, paths);
         } else {
             ObjectId commitFromObjectId = getObjectId(gitContext, commitFrom);
@@ -316,16 +327,20 @@ public class GitDiffAnalyzer {
     }
 
     /**
-     * Find all the source code files that have been changed locally compared to HEAD.
-     * For each impacted source code file, load the file content from the starting revision and the head revision.
+     * Find the source and test files that differ between the local base and the working copy: the
+     * developer's commits not yet in the mapping plus their uncommitted edits. No content is
+     * loaded.
      *
      * @param gitContext object used to hold data about a Git repository being analysed by Tia.
+     * @param localBase the commit the local diff is taken from, see {@link #resolveLocalBase}
      * @param sourceAndTestDirs the list of source code and test files for the source project being analysed
-     * @return map keyed by the old file path (or new path for new files) and the value being the SourceFileDiffContext
+     * @return the diff contexts, without content
      */
-    private Set<SourceFileDiffContext> getLocalChanges(GitContext gitContext, List<String> sourceAndTestDirs){
+    private Set<SourceFileDiffContext> getLocalChanges(GitContext gitContext, ObjectId localBase,
+                                                       List<String> sourceAndTestDirs){
         Map<String, SourceFileDiffContext> sourceFileDiffContexts;
-        sourceFileDiffContexts = getSourceFilesImpactedFromLocalChanges(gitContext.getRepository(), sourceAndTestDirs);
+        sourceFileDiffContexts = getSourceFilesImpactedFromLocalChanges(gitContext.getRepository(), localBase,
+                sourceAndTestDirs);
         log.info("Source files found with local changes: {}", sourceFileDiffContexts.keySet());
 
         // Content is loaded by the caller (loadContentForDiffContexts); this method returns the
@@ -334,17 +349,21 @@ public class GitDiffAnalyzer {
     }
 
     /**
-     * Get all source files impacted by local uncommitted changes compared to local HEAD.
+     * Get all source and test files that differ between the tree of the local base commit and the
+     * working copy, keyed by repo-relative path.
      *
      * @param repository the Git repository being analysed
+     * @param localBase the commit the local diff is taken from, see {@link #resolveLocalBase}
      * @param sourceAndTestDirs the list of source code and test files for the source project being analysed
      * @return map keyed by the old file path (or new path for new files) and the value being the SourceFileDiffContext
      */
-    private  Map<String, SourceFileDiffContext> getSourceFilesImpactedFromLocalChanges(Repository repository,
-                                                                                       List<String> sourceAndTestDirs){
-        log.info("Finding the impacted sources code files in Git for local uncommited changes to workspace HEAD");
+    private Map<String, SourceFileDiffContext> getSourceFilesImpactedFromLocalChanges(Repository repository,
+                                                                                      ObjectId localBase,
+                                                                                      List<String> sourceAndTestDirs){
+        log.info("Finding the impacted source code files in Git for local changes since {}",
+                localBase.abbreviate(ABBREVIATED_COMMIT_LENGTH).name());
         Map<String, SourceFileDiffContext> sourceFileDiffContexts = new HashMap<>();
-        AbstractTreeIterator commitTreeIterator = prepareTreeParser( repository,  Constants.HEAD );
+        AbstractTreeIterator commitTreeIterator = prepareTreeParser(repository, localBase);
         FileTreeIterator workTreeIterator = new FileTreeIterator( repository );
 
         try (DiffFormatter diffFormatter = new DiffFormatter(null)) {
@@ -395,19 +414,18 @@ public class GitDiffAnalyzer {
     }
 
     /**
-     * Prepare a Git Tree Parser that can be used for scanning for differences
+     * Prepare a Git tree parser over a commit's tree, for scanning it against another tree or the
+     * working copy for differences.
      *
      * @param repository the Git repository being analysed
-     * @param ref the commit id reference
-     * @return AbstractTreeIterator
+     * @param commitId the commit whose tree is parsed
+     * @return the tree iterator
      */
-    private AbstractTreeIterator prepareTreeParser(Repository repository, String ref) {
+    private AbstractTreeIterator prepareTreeParser(Repository repository, ObjectId commitId) {
         RevTree tree;
 
-        try {
-            Ref head = repository.getRefDatabase().findRef(ref);
-            RevWalk walk = new RevWalk(repository);
-            RevCommit commit = walk.parseCommit(head.getObjectId());
+        try (RevWalk walk = new RevWalk(repository)) {
+            RevCommit commit = walk.parseCommit(commitId);
             tree = walk.parseTree(commit.getTree().getId());
         } catch (IOException e) {
             throw new VCSAnalyzerException(e);
@@ -505,13 +523,15 @@ public class GitDiffAnalyzer {
     }
 
     /**
-     * For locally changed files, find the ones whose version at {@code HEAD} (the base of the
-     * local edit) differs from their version at the stored commit, and the commits that make up
-     * the difference. One tree walk over the two commits compares the files' blobs, so a workspace
-     * at the stored commit, or one whose newer commits didn't touch these files, costs just that.
-     * For each drifted file the commits that touched it are listed from the merge base of the two
-     * commits up to the stored commit (missing from the workspace, behind) and up to {@code HEAD}
-     * (not in the mapping, ahead - including the developer's own unpushed commits).
+     * For locally changed files, find the ones whose version at the local base (see
+     * {@link #resolveLocalBase}) differs from their version at the stored commit, and the commits
+     * that make up the difference. One tree walk over the two commits compares the files' blobs.
+     * A workspace at or ahead of the stored commit has the stored commit as its base, so nothing
+     * drifts: the commits the mapping lacks are in the local diff itself. Otherwise the base is an
+     * ancestor of the stored commit (a workspace behind it, or a branch off an older commit), and
+     * for each drifted file the commits that touched it are listed from the base up to the stored
+     * commit (missing from the workspace, behind). The ahead side is listed from the merge base up
+     * to the base, which is empty unless the two histories share no merge base at all.
      *
      * @param gitContext the Git context (repository + head).
      * @param commitFrom the commit the stored mapping was built at.
@@ -534,8 +554,8 @@ public class GitDiffAnalyzer {
             }
 
             RevCommit stored = walk.parseCommit(storedObjectId);
-            RevCommit head = walk.parseCommit(gitContext.getHeadObjectId());
-            if (stored.equals(head)) {
+            RevCommit base = walk.parseCommit(resolveLocalBase(gitContext, commitFrom));
+            if (stored.equals(base)) {
                 return MappingDrift.none();
             }
 
@@ -543,21 +563,95 @@ public class GitDiffAnalyzer {
             for (SourceFileDiffContext diff : localDiffs) {
                 paths.add(diff.getVcsFetchKey());
             }
-            Set<String> driftedPaths = findPathsDifferingBetween(repository, stored.getTree(), head.getTree(), paths);
+            Set<String> driftedPaths = findPathsDifferingBetween(repository, stored.getTree(), base.getTree(), paths);
             if (driftedPaths.isEmpty()) {
                 return MappingDrift.none();
             }
 
-            RevCommit mergeBase = findMergeBase(repository, stored, head);
+            RevCommit mergeBase = findMergeBase(repository, stored, base);
             Map<String, MappingDrift.FileDrift> driftByPath = new LinkedHashMap<>();
             for (String path : paths) {
                 if (driftedPaths.contains(path)) {
                     driftByPath.put(path, new MappingDrift.FileDrift(
                             findCommitsTouchingPath(repository, stored, mergeBase, path),
-                            findCommitsTouchingPath(repository, head, mergeBase, path)));
+                            findCommitsTouchingPath(repository, base, mergeBase, path)));
                 }
             }
             return MappingDrift.of(driftByPath);
+        } catch (IOException e) {
+            throw new VCSAnalyzerException(e);
+        }
+    }
+
+    /**
+     * Resolve the commit the local diff is taken from: the merge base of {@code HEAD} and the
+     * stored commit, the point where the workspace's history and the mapping's history split.
+     * Diffing from there to the working copy covers everything in the workspace the mapping
+     * doesn't reflect - the developer's commits (pushed to another branch or not) as well as their
+     * uncommitted edits - which diffing from {@code HEAD} would miss.
+     *
+     * <ul>
+     *   <li>At or ahead of the stored commit: the base is the stored commit, so the "before" side of
+     *       every file is the mapped version and its line numbers match the mapping exactly. Other
+     *       people's commits since the mapping are in the diff too.</li>
+     *   <li>Behind the stored commit: the base is {@code HEAD}.</li>
+     *   <li>A branch off an older commit: the base is the fork point; files the mapping's line has
+     *       changed since then are left to {@link #findMappingDrift}.</li>
+     *   <li>No stored commit, the stored commit not in the repository, or histories with no common
+     *       ancestor: the base is {@code HEAD}, and the drift check reports what it can.</li>
+     * </ul>
+     *
+     * <p>Resolved once per stored commit and cached for the reader's lifetime, since its head is
+     * fixed. The merge-base walk costs no more than the commits between the two and their common
+     * ancestor. See the "Local changes and a workspace out of step with the mapping" chapter in
+     * {@code WIKI.md}.
+     *
+     * @param gitContext the Git context (repository + head).
+     * @param storedCommit the commit the stored mapping was built at, or {@code null} when there is none.
+     * @return the commit to take the local diff from.
+     */
+    ObjectId resolveLocalBase(final GitContext gitContext, final String storedCommit) {
+        ObjectId cached = localBaseByStoredCommit.get(storedCommit);
+        if (cached != null) {
+            return cached;
+        }
+        ObjectId base = findLocalBase(gitContext, storedCommit);
+        localBaseByStoredCommit.put(storedCommit, base);
+        return base;
+    }
+
+    /**
+     * Work out the local base for {@link #resolveLocalBase}, without caching, and log it when it
+     * isn't {@code HEAD} so the developer can see why committed changes are in the selection.
+     *
+     * @param gitContext the Git context (repository + head).
+     * @param storedCommit the commit the stored mapping was built at, or {@code null} when there is none.
+     * @return the merge base of {@code HEAD} and the stored commit, or {@code HEAD} when there isn't one.
+     */
+    private ObjectId findLocalBase(final GitContext gitContext, final String storedCommit) {
+        ObjectId headId = gitContext.getHeadObjectId();
+        if (storedCommit == null) {
+            return headId;
+        }
+        Repository repository = gitContext.getRepository();
+        try {
+            ObjectId storedId = getObjectId(gitContext, storedCommit);
+            if (storedId == null || storedId.equals(headId) || !repository.getObjectDatabase().has(storedId)) {
+                return headId;
+            }
+            try (RevWalk walk = new RevWalk(repository)) {
+                RevCommit mergeBase = findMergeBase(repository, walk.parseCommit(headId), walk.parseCommit(storedId));
+                if (mergeBase == null) {
+                    return headId;
+                }
+                if (!mergeBase.equals(headId)) {
+                    log.info("Local changes are diffed from {}, where your history meets the Tia mapping commit {},"
+                                    + " so your commits the mapping doesn't have are included as well as your"
+                                    + " uncommitted edits.", mergeBase.abbreviate(ABBREVIATED_COMMIT_LENGTH).name(),
+                            storedId.abbreviate(ABBREVIATED_COMMIT_LENGTH).name());
+                }
+                return mergeBase.copy();
+            }
         } catch (IOException e) {
             throw new VCSAnalyzerException(e);
         }
