@@ -138,8 +138,8 @@ public interface VCSReader {
      * @param baseChangeNum the current commit number stored in the mapping (the "before" baseline
      *                      for the commit range; in local mode a VCS may use it to find the
      *                      workspace's base revision).
-     * @param checkLocalChanges whether to compare the workspace head against the working copy
-     *                          instead of the commit range.
+     * @param checkLocalChanges whether to compare the workspace's base revision against the
+     *                          working copy instead of the commit range.
      * @return one entry per requested path, keyed by the path as given; never {@code null}.
      */
     Map<String, FileContentPair> loadFileContents(final Set<String> paths, final String baseChangeNum,

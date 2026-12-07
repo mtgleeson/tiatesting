@@ -170,8 +170,9 @@ public class GitDiffAnalyzer {
      * Load the "before" and "after" content of the given repo-relative paths. For the commit
      * range the "before" side is read from the tree at {@code commitFrom} and the "after" side
      * from the tree at head; for local changes the "before" side is read at the local base (see
-     * {@link #resolveLocalBase}) and the "after" side from the working copy on disk. Each path is looked up directly in the commit tree
-     * (no full tree walk), so the cost scales with the number of paths requested.
+     * {@link #resolveLocalBase}) and the "after" side from the working copy on disk. Each path is
+     * looked up directly in the commit tree (no full tree walk), so the cost scales with the number
+     * of paths requested.
      *
      * @param gitContext the Git context (repository + head).
      * @param paths the repo-relative, forward-slash paths to load.
@@ -644,16 +645,36 @@ public class GitDiffAnalyzer {
                 if (mergeBase == null) {
                     return headId;
                 }
-                if (!mergeBase.equals(headId)) {
-                    log.info("Local changes are diffed from {}, where your history meets the Tia mapping commit {},"
-                                    + " so your commits the mapping doesn't have are included as well as your"
-                                    + " uncommitted edits.", mergeBase.abbreviate(ABBREVIATED_COMMIT_LENGTH).name(),
-                            storedId.abbreviate(ABBREVIATED_COMMIT_LENGTH).name());
-                }
+                logLocalBase(mergeBase, headId, storedId);
                 return mergeBase.copy();
             }
         } catch (IOException e) {
             throw new VCSAnalyzerException(e);
+        }
+    }
+
+    /**
+     * Log where the local diff starts when it isn't {@code HEAD}, so the developer can see why
+     * committed changes are in the selection. A base that is the stored commit (the workspace is
+     * ahead of the mapping) is named once; a fork point older than the stored commit is named
+     * alongside it.
+     *
+     * @param base the resolved local base, the merge base of {@code HEAD} and the stored commit
+     * @param headId the workspace head
+     * @param storedId the stored mapping commit
+     */
+    private static void logLocalBase(final ObjectId base, final ObjectId headId, final ObjectId storedId) {
+        if (base.equals(headId)) {
+            return;
+        }
+        String baseName = base.abbreviate(ABBREVIATED_COMMIT_LENGTH).name();
+        if (base.equals(storedId)) {
+            log.info("Local changes are diffed from the Tia mapping commit {}, so the commits since then (yours and"
+                    + " any others not yet in the mapping) are included as well as your uncommitted edits.", baseName);
+        } else {
+            log.info("Local changes are diffed from {}, where your history meets the Tia mapping commit {}, so your"
+                            + " commits the mapping doesn't have are included as well as your uncommitted edits.",
+                    baseName, storedId.abbreviate(ABBREVIATED_COMMIT_LENGTH).name());
         }
     }
 
