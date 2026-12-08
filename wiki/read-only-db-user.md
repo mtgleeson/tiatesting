@@ -29,8 +29,8 @@ doesn't try:
 
 - **No database, schema or Tia tables:** the run stops with "The Tia DB doesn't exist in schema
   '...'. Run Tia with tiaUpdateDBMapping=true first (normally the CI build) to create the DB and
-  build the mapping." This applies to H2 too: a local H2 database is no longer created by a run
-  that doesn't update the mapping.
+  build the mapping." This applies to H2 too: a run that doesn't update the mapping no longer
+  creates Tia's schema or tables in a local H2 database.
 - **A migration is pending** (the DB was last used by an older Tia): the run stops with an error
   naming the migration and asking for a mapping build with this Tia version to run first.
 - **No `CREATE SCHEMA`:** the run checks that the branch schema exists through the JDBC metadata
