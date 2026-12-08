@@ -66,8 +66,8 @@ wiki can also be read front to back.
   inference, and the two-classpath driver model.
 - [Read-only DB user for local runs](wiki/read-only-db-user.md) - the Postgres grants for a user
   that reads the mapping and writes only run history, why a run that doesn't update the mapping
-  never creates or migrates the DB, and how a new branch's schema copies the existing schemas'
-  grants.
+  never creates or migrates the DB or needs JaCoCo, and how a new branch's schema copies the
+  existing schemas' grants.
 - [Isolating the datastore per test task](wiki/datastore-schema-suffix.md) - the `schemaSuffix`
   dimension on the schema name, the collision guards, per-schema reporting, and the library stamp
   fan-out.

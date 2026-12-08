@@ -45,6 +45,21 @@ The forked test JVM passes the `tiaUpdateDBMapping` it was given. The CI build t
 mapping is therefore the one that creates each branch's schema and runs each new Tia version's
 migrations first.
 
+### No JaCoCo on such a run
+
+A run that doesn't update the mapping collects no coverage, so it never connects to a JaCoCo agent
+in TCP server mode and its tests don't need JaCoCo at all. A project can keep JaCoCo configured for
+its CI mapping builds; nothing needs removing or reconfiguring for local runs:
+
+- **Test JVM:** `TiaTestExecutionListener` (JUnit 5) and `TiaSpockRunListener` (Spock) only
+  connect their `JacocoClient` and collect coverage when `updateDBMapping` is on.
+- **Maven:** `AgentMojo` removes any JaCoCo `-javaagent` from the surefire `argLine` and sets
+  `jacoco.skip=true`, so a later JaCoCo `prepare-agent` skips itself. The build logs "Tia is enabled
+  but not updating the DB. Jacoco is not needed."
+- **Gradle:** `TiaTestTaskConfigurer` only enables the test task's JaCoCo extension, in TCP server
+  mode, when the task updates the mapping, and the plugin only applies the `jacoco` plugin when
+  some test task does.
+
 ### A new branch's schema copies the existing schemas' grants
 
 When a mapping build creates a branch's Tia tables on Postgres, `SchemaManager` gives the new
