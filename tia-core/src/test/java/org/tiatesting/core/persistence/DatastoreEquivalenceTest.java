@@ -248,9 +248,9 @@ class DatastoreEquivalenceTest {
         cleanPostgres();
 
         h2TempDir = Files.createTempDirectory("tia-h2-postgres-equivalence");
-        h2Store = DataStoreFactory.fromConfig(h2TempDir.toString(), null, "tia", "", null, BRANCH, null);
+        h2Store = DataStoreFactory.fromConfig(h2TempDir.toString(), null, "tia", "", null, BRANCH, null, true);
         postgresStore = DataStoreFactory.fromConfig(null, POSTGRES_URL, POSTGRES_USER, POSTGRES_PASSWORD,
-                null, BRANCH, null);
+                null, BRANCH, null, true);
         seed(h2Store);
         seed(postgresStore);
 
@@ -282,7 +282,7 @@ class DatastoreEquivalenceTest {
     void forcedSelectionRoundTripAndDelete() throws Exception {
         // given - a fresh temp-directory H2 database, seeded through the schema bootstrap
         h2TempDir = Files.createTempDirectory("tia-h2-forced-selection");
-        h2Store = DataStoreFactory.fromConfig(h2TempDir.toString(), null, "tia", "", null, BRANCH, null);
+        h2Store = DataStoreFactory.fromConfig(h2TempDir.toString(), null, "tia", "", null, BRANCH, null, true);
         h2Store.getTiaData();
 
         // when / then - the H2 leg always runs, regardless of Postgres availability
@@ -293,7 +293,7 @@ class DatastoreEquivalenceTest {
         if (isPostgresReachable()) {
             cleanPostgres();
             postgresStore = DataStoreFactory.fromConfig(null, POSTGRES_URL, POSTGRES_USER, POSTGRES_PASSWORD,
-                    null, BRANCH, null);
+                    null, BRANCH, null, true);
             postgresStore.getTiaData();
             assertForcedSelectionRoundTrip(postgresStore);
         }
@@ -354,7 +354,7 @@ class DatastoreEquivalenceTest {
     void testRunHistoryCountersAndTriggersRoundTrip() throws Exception {
         // given - a fresh temp-directory H2 database, seeded through the schema bootstrap
         h2TempDir = Files.createTempDirectory("tia-h2-run-history-details");
-        h2Store = DataStoreFactory.fromConfig(h2TempDir.toString(), null, "tia", "", null, BRANCH, null);
+        h2Store = DataStoreFactory.fromConfig(h2TempDir.toString(), null, "tia", "", null, BRANCH, null, true);
         h2Store.getTiaData();
 
         // when / then - the H2 leg always runs, regardless of Postgres availability
@@ -365,7 +365,7 @@ class DatastoreEquivalenceTest {
         if (isPostgresReachable()) {
             cleanPostgres();
             postgresStore = DataStoreFactory.fromConfig(null, POSTGRES_URL, POSTGRES_USER, POSTGRES_PASSWORD,
-                    null, BRANCH, null);
+                    null, BRANCH, null, true);
             postgresStore.getTiaData();
             assertRunHistoryCountersAndTriggersRoundTrip(postgresStore);
         }
@@ -419,7 +419,7 @@ class DatastoreEquivalenceTest {
     void distributedRunSelectionDetailsRoundTrip() throws Exception {
         // given - a fresh temp-directory H2 database, seeded through the schema bootstrap
         h2TempDir = Files.createTempDirectory("tia-h2-distributed-selection-details");
-        h2Store = DataStoreFactory.fromConfig(h2TempDir.toString(), null, "tia", "", null, BRANCH, null);
+        h2Store = DataStoreFactory.fromConfig(h2TempDir.toString(), null, "tia", "", null, BRANCH, null, true);
         h2Store.getTiaData();
 
         // when / then - the H2 leg always runs, regardless of Postgres availability
@@ -430,7 +430,7 @@ class DatastoreEquivalenceTest {
         if (isPostgresReachable()) {
             cleanPostgres();
             postgresStore = DataStoreFactory.fromConfig(null, POSTGRES_URL, POSTGRES_USER, POSTGRES_PASSWORD,
-                    null, BRANCH, null);
+                    null, BRANCH, null, true);
             postgresStore.getTiaData();
             assertDistributedRunSelectionDetailsRoundTrip(postgresStore);
         }

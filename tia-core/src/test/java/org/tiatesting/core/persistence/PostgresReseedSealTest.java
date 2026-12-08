@@ -60,6 +60,6 @@ class PostgresReseedSealTest extends ReseedSealTest {
         assumePg();
         cleanSchema();
         return DataStoreFactory.fromConfig(null, POSTGRES_URL, POSTGRES_USER, POSTGRES_PASSWORD,
-                null, BRANCH, null);
+                null, BRANCH, null, true);
     }
 }

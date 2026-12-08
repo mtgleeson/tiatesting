@@ -62,7 +62,7 @@ class PublishLibStampMojoDiscoveryTest {
     void completesWithoutWritingWhenNoSchemaTracksTheModule(@TempDir File dbDir) throws Exception {
         // given - a database whose only schema tracks a different library
         try (DataStore other = DataStoreFactory.fromConfig(dbDir.getAbsolutePath(), null, null, null, null,
-                "mainline", null)) {
+                "mainline", null, true)) {
             other.persistTrackedLibrary(new TrackedLibrary("com.example:other", "/projects/other", null));
         }
         TestMojo mojo = new TestMojo(dbDir);
@@ -84,7 +84,7 @@ class PublishLibStampMojoDiscoveryTest {
      */
     private static String seedTrackedLibrary(final File dbDir, final String branch, final String schemaSuffix) {
         try (DataStore seed = DataStoreFactory.fromConfig(dbDir.getAbsolutePath(), null, null, null, null,
-                branch, schemaSuffix)) {
+                branch, schemaSuffix, true)) {
             seed.persistTrackedLibrary(new TrackedLibrary(LIB, "/projects/mylib", null));
         }
         return BranchSchema.schemaName(branch, schemaSuffix);

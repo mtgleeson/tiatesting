@@ -66,7 +66,7 @@ class TestRunnerServiceSuiteMappingPersistRoutingTest {
         tempDir = File.createTempFile("tia-runner-routing-", "");
         tempDir.delete();
         tempDir.mkdirs();
-        underlying = new JdbcDataStore(new H2Dialect(), new H2ConnectionProvider(H2ConnectionSettings.embedded(tempDir.getAbsolutePath())), BranchSchema.schemaName("test", null));
+        underlying = new JdbcDataStore(new H2Dialect(), new H2ConnectionProvider(H2ConnectionSettings.embedded(tempDir.getAbsolutePath())), BranchSchema.schemaName("test", null), true);
         underlying.getTiaData();
 
         TiaData tiaData = underlying.getTiaData();

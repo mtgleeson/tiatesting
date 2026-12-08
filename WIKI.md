@@ -64,6 +64,10 @@ wiki can also be read front to back.
 - [Pluggable datastore (H2, Postgres, and the seam for more)](wiki/pluggable-datastore.md) - the
   `SqlDialect` / `ConnectionProvider` / `DataStoreFactory` architecture, URL-scheme dialect
   inference, and the two-classpath driver model.
+- [Read-only DB user for local runs](wiki/read-only-db-user.md) - the Postgres grants for a user
+  that reads the mapping and writes only run history, why a run that doesn't update the mapping
+  never creates or migrates the DB, and how a new branch's schema copies the existing schemas'
+  grants.
 - [Isolating the datastore per test task](wiki/datastore-schema-suffix.md) - the `schemaSuffix`
   dimension on the schema name, the collision guards, per-schema reporting, and the library stamp
   fan-out.

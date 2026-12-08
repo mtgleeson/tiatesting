@@ -82,7 +82,7 @@ class JdbcDataStoreSelectionModeTest {
     private JdbcDataStore openStore() {
         return new JdbcDataStore(new H2Dialect(),
                 new H2ConnectionProvider(H2ConnectionSettings.embedded(tempDir.getAbsolutePath())),
-                SCHEMA);
+                SCHEMA, true);
     }
 
     /**

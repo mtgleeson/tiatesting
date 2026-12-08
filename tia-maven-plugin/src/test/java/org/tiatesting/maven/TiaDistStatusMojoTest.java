@@ -153,7 +153,7 @@ class TiaDistStatusMojoTest {
     private JdbcDataStore openStore() {
         return new JdbcDataStore(new H2Dialect(),
                 new H2ConnectionProvider(H2ConnectionSettings.embedded(dbDir.getAbsolutePath())),
-                BranchSchema.schemaName(BRANCH, null));
+                BranchSchema.schemaName(BRANCH, null), true);
     }
 
     /**

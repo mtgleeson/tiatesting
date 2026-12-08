@@ -99,6 +99,11 @@ the database first or grant `CREATEDB`. A user who will not grant `CREATEDB` sim
 database once. H2 has always auto-created its embedded file (or, in server mode, relied on the server's
 `-ifNotExists`); this brings Postgres to the same footing.
 
+Only a run that updates the mapping creates anything: the database, the branch schema and its
+tables. A run that doesn't update the mapping never issues the `CREATE DATABASE` or `CREATE SCHEMA`
+and stops with an error saying to run a mapping build first, so it can use a DB user with no DDL
+rights. See [Read-only DB user for local runs](read-only-db-user.md).
+
 ### URL-scheme dialect inference
 
 `SqlDialectRegistry.forUrl(jdbcUrl, dialectOverride)` resolves the dialect in this order:

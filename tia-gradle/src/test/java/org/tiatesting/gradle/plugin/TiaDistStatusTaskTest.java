@@ -91,6 +91,7 @@ class TiaDistStatusTaskTest {
     void reportsThatNothingIsPlannedRatherThanFailing(@TempDir File projectDir) {
         // given a project whose datastore holds no distributed run
         Project project = configuredProject(projectDir);
+        createTiaDb(project, "main");
 
         // when the task runs
         String output = runTask(project);
@@ -237,9 +238,24 @@ class TiaDistStatusTaskTest {
                 System.currentTimeMillis(), SelectionMode.SELECTIVE, null, true);
 
         TiaPlugin plugin = project.getPlugins().getPlugin(TestPlugin.class);
-        try (DataStore dataStore = plugin.buildDataStore(branch, null)) {
+        // Opened as a mapping build would, so the plan lands in a Tia DB this creates.
+        try (DataStore dataStore = plugin.buildDataStore(branch, null, true)) {
             dataStore.getTiaData();
             dataStore.persistDistributedRunPlan(new DistributedRunPlan(run, groups, suitesByGroup, null));
+        }
+    }
+
+    /**
+     * Create an empty Tia DB on a branch, as a mapping build would have. The status task doesn't
+     * update the mapping, so it no longer creates a missing DB itself.
+     *
+     * @param project the configured project whose datastore to create
+     * @param branch the branch whose schema to create
+     */
+    private static void createTiaDb(final Project project, final String branch) {
+        TiaPlugin plugin = project.getPlugins().getPlugin(TestPlugin.class);
+        try (DataStore dataStore = plugin.buildDataStore(branch, null, true)) {
+            dataStore.getTiaData();
         }
     }
 

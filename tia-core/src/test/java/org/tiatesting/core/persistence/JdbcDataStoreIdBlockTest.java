@@ -52,10 +52,10 @@ class JdbcDataStoreIdBlockTest {
         tempDir.mkdirs();
         dataStore = new JdbcDataStore(new H2Dialect(),
                 new H2ConnectionProvider(H2ConnectionSettings.embedded(tempDir.getAbsolutePath())),
-                BranchSchema.schemaName("test", null));
+                BranchSchema.schemaName("test", null), true);
         dataStore.getTiaData();
         mappingWriter = new MappingWriter(new H2Dialect(), dataStore::getConnection,
-                new SchemaManager(new H2Dialect(), dataStore::getConnection, "unused"));
+                new SchemaManager(new H2Dialect(), dataStore::getConnection, "unused", true));
     }
 
     /**

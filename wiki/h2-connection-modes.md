@@ -73,7 +73,7 @@ The column is part of the `tia_core` DDL in `createTiaDB`. Tia is pre-release wi
 
 ### Server-mode prerequisite: `-ifNotExists`
 
-`JdbcDataStore` auto-creates Tia's tables (and, in embedded mode, the database file itself) on first use via `SchemaManager.createTiaDB()`, and separately creates the current branch's schema the first time that branch is selected (see "What actually differs between the modes" above). An H2 TCP server refuses to create a database for a remote client unless it was started with the `-ifNotExists` flag. So running a server-mode Tia against a server without that flag fails on the very first run. This is a deployment precondition Tia can't paper over from the client side, so it's documented rather than worked around.
+On a run that updates the mapping, `JdbcDataStore` auto-creates Tia's tables (and, in embedded mode, the database file itself) on first use via `SchemaManager.createTiaDB()`, and separately creates the current branch's schema the first time that branch is selected; a run that doesn't update the mapping creates neither (see [Read-only DB user for local runs](read-only-db-user.md)) (see "What actually differs between the modes" above). An H2 TCP server refuses to create a database for a remote client unless it was started with the `-ifNotExists` flag. So running a server-mode Tia against a server without that flag fails on the very first run. This is a deployment precondition Tia can't paper over from the client side, so it's documented rather than worked around.
 
 ### Concurrency: one mapping writer, best-effort statistics
 

@@ -78,7 +78,7 @@ class TestSelectorTestSupportFilesTest {
         testClassesDir = Files.createDirectories(tempDir.resolve("test-classes"));
         dataStore = new JdbcDataStore(new H2Dialect(),
                 new H2ConnectionProvider(H2ConnectionSettings.embedded(dbDir.getAbsolutePath())),
-                BranchSchema.schemaName("test", null));
+                BranchSchema.schemaName("test", null), true);
         seedMapping();
 
         source("com.example.BaseTest", "package com.example;", "public abstract class BaseTest {}");

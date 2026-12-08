@@ -82,7 +82,7 @@ class ConsumerSchemaDiscoveryTest {
      * @param groupArtifact the coordinate to track
      */
     private static void trackIn(String db, String branch, String suffix, String groupArtifact) {
-        try (DataStore dataStore = DataStoreFactory.fromConfig(db, null, null, null, null, branch, suffix)) {
+        try (DataStore dataStore = DataStoreFactory.fromConfig(db, null, null, null, null, branch, suffix, true)) {
             dataStore.persistTrackedLibrary(new TrackedLibrary(groupArtifact, "/projects/lib", null));
         }
     }
@@ -95,7 +95,7 @@ class ConsumerSchemaDiscoveryTest {
      * @throws Exception if a schema cannot be created
      */
     private static void createEmptySchemas(String db, String... schemaNames) throws Exception {
-        try (DataStore any = DataStoreFactory.fromConfig(db, null, null, null, null, "mainline", null);
+        try (DataStore any = DataStoreFactory.fromConfig(db, null, null, null, null, "mainline", null, true);
              Connection connection = ((JdbcDataStore) any).getConnection();
              Statement statement = connection.createStatement()) {
             for (String schemaName : schemaNames) {

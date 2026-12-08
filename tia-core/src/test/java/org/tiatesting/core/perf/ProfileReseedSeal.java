@@ -62,7 +62,7 @@ public final class ProfileReseedSeal {
         }
 
         JdbcDataStore dataStore = new JdbcDataStore(new H2Dialect(), provider,
-                BranchSchema.schemaName(parsed.branch, null));
+                BranchSchema.schemaName(parsed.branch, null), true);
         Map<Integer, MethodImpactTracker> methods = dataStore.getMethodsTracked();
 
         long reseedMs = timeSeal(dataStore, methods, true);

@@ -90,7 +90,7 @@ class PostgresMethodStagingTest {
         assumePg();
         cleanMethodStageTable();
         postgresStore = DataStoreFactory.fromConfig(null, POSTGRES_URL, POSTGRES_USER, POSTGRES_PASSWORD,
-                null, BRANCH, null);
+                null, BRANCH, null, true);
         postgresStore.getTiaData(); // bootstrap the core schema on first contact
     }
 

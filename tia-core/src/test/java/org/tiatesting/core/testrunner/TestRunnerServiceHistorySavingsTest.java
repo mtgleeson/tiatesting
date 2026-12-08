@@ -49,7 +49,7 @@ class TestRunnerServiceHistorySavingsTest {
         tempDir = File.createTempFile("tia-runner-savings-", "");
         tempDir.delete();
         tempDir.mkdirs();
-        dataStore = new JdbcDataStore(new H2Dialect(), new H2ConnectionProvider(H2ConnectionSettings.embedded(tempDir.getAbsolutePath())), BranchSchema.schemaName("test", null));
+        dataStore = new JdbcDataStore(new H2Dialect(), new H2ConnectionProvider(H2ConnectionSettings.embedded(tempDir.getAbsolutePath())), BranchSchema.schemaName("test", null), true);
         dataStore.getTiaData();
         service = new TestRunnerService(dataStore);
 
@@ -251,7 +251,7 @@ class TestRunnerServiceHistorySavingsTest {
         static final long PERSIST_DELAY_MS = 600L;
 
         SlowPersistJdbcDataStore(SqlDialect dialect, ConnectionProvider connectionProvider, String schema) {
-            super(dialect, connectionProvider, schema);
+            super(dialect, connectionProvider, schema, true);
         }
 
         @Override

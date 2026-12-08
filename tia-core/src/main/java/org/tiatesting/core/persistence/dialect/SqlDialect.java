@@ -2,6 +2,7 @@ package org.tiatesting.core.persistence.dialect;
 
 import java.sql.Connection;
 import java.sql.SQLException;
+import java.util.Collections;
 import java.util.List;
 
 /** Vendor-specific SQL for the Tia JDBC datastore. See the pluggable-datastore WIKI chapter. */
@@ -116,4 +117,24 @@ public interface SqlDialect {
      * @return the vendor-specific schema-selection statement
      */
     String selectSchemaSql(String schema);
+
+    /**
+     * Build the GRANT statements that give a newly created Tia schema the access the existing Tia
+     * schemas give other roles: every privilege another role holds on an existing Tia schema, and
+     * on a table there that the new schema also has. This is what lets a restricted user - one that
+     * reads the mapping and writes only run history - reach a new branch's schema without a DBA.
+     * See the "Read-only DB user for local runs" chapter in {@code WIKI.md}.
+     *
+     * <p>The default builds none, for a vendor with no per-role access to copy (H2).
+     *
+     * @param connection an open connection to the database holding the schemas
+     * @param schema the newly created schema to grant on, whose tables already exist
+     * @param schemaPrefix the prefix every Tia schema's name starts with
+     * @return the GRANT statements to run on the new schema, empty when there is nothing to copy
+     * @throws SQLException if reading the existing grants fails
+     */
+    default List<String> siblingSchemaGrantStatements(Connection connection, String schema,
+                                                      String schemaPrefix) throws SQLException {
+        return Collections.emptyList();
+    }
 }

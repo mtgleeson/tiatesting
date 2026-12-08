@@ -55,7 +55,7 @@ class JdbcDataStoreMethodStagingTest {
         tempDir.mkdirs();
         dataStore = new JdbcDataStore(new H2Dialect(),
                 new H2ConnectionProvider(H2ConnectionSettings.embedded(tempDir.getAbsolutePath())),
-                BranchSchema.schemaName("test", null));
+                BranchSchema.schemaName("test", null), true);
         dataStore.getTiaData();
     }
 
@@ -299,7 +299,7 @@ class JdbcDataStoreMethodStagingTest {
         freshTempDir.mkdirs();
         JdbcDataStore freshDataStore = new JdbcDataStore(new H2Dialect(),
                 new H2ConnectionProvider(H2ConnectionSettings.embedded(freshTempDir.getAbsolutePath())),
-                BranchSchema.schemaName("test", null));
+                BranchSchema.schemaName("test", null), true);
         try {
             Map<Integer, MethodImpactTracker> staged = new HashMap<>();
             staged.put(101, new MethodImpactTracker("com/example/A.foo.()V", 10, 20));
@@ -339,7 +339,7 @@ class JdbcDataStoreMethodStagingTest {
         RecordingConnectionProvider recordingConnectionProvider = new RecordingConnectionProvider(
                 new H2ConnectionProvider(H2ConnectionSettings.embedded(orderTempDir.getAbsolutePath())));
         JdbcDataStore recordingDataStore = new JdbcDataStore(new H2Dialect(), recordingConnectionProvider,
-                BranchSchema.schemaName("test", null));
+                BranchSchema.schemaName("test", null), true);
 
         // a LinkedHashMap's iteration order is its insertion order, so populating one map ascending
         // and the other descending gives two maps with the same ids but deliberately opposite

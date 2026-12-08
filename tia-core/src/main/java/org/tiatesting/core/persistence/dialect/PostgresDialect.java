@@ -1,13 +1,56 @@
 package org.tiatesting.core.persistence.dialect;
 
 import java.sql.Connection;
+import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.regex.Pattern;
 
 /** PostgreSQL dialect. SQL translations verified in the datastore viability spike. */
 public final class PostgresDialect implements SqlDialect {
+
+    // Selects the other Tia schemas: schemas whose name starts with the prefix, that the connecting
+    // user owns and that hold a tia_core table, so a schema Tia didn't create isn't copied from.
+    // Binds the new schema's name, then the prefix as a LIKE pattern.
+    private static final String OTHER_TIA_SCHEMAS = " n.nspname <> ? AND n.nspname LIKE ?"
+            + " AND n.nspowner = (SELECT r.oid FROM pg_roles r WHERE r.rolname = current_user)"
+            + " AND EXISTS (SELECT 1 FROM pg_class core WHERE core.relnamespace = n.oid"
+            + " AND core.relname = 'tia_core' AND core.relkind = 'r')";
+    // PUBLIC is grantee 0 in an ACL.
+    private static final String GRANTEE = "CASE WHEN a.grantee = 0 THEN 'PUBLIC'"
+            + " ELSE pg_get_userbyid(a.grantee) END AS grantee";
+
+    /**
+     * Privileges other roles hold on the other Tia schemas themselves (USAGE, CREATE); the owner's
+     * own entries are left out.
+     */
+    static final String SIBLING_SCHEMA_GRANTS_SQL = "SELECT DISTINCT a.privilege_type, " + GRANTEE
+            + " FROM pg_namespace n CROSS JOIN LATERAL aclexplode(n.nspacl) a"
+            + " WHERE" + OTHER_TIA_SCHEMAS
+            + " AND a.grantee <> n.nspowner"
+            + " ORDER BY grantee, a.privilege_type";
+
+    /**
+     * Privileges other roles hold on the other Tia schemas' tables, for the tables the new schema
+     * also has; the owner's own entries are left out. Binds the new schema's name a second time.
+     */
+    static final String SIBLING_TABLE_GRANTS_SQL = "SELECT DISTINCT c.relname AS table_name,"
+            + " a.privilege_type, " + GRANTEE
+            + " FROM pg_namespace n"
+            + " JOIN pg_class c ON c.relnamespace = n.oid AND c.relkind = 'r'"
+            + " CROSS JOIN LATERAL aclexplode(c.relacl) a"
+            + " WHERE" + OTHER_TIA_SCHEMAS
+            + " AND a.grantee <> c.relowner"
+            + " AND EXISTS (SELECT 1 FROM pg_class target"
+            + " JOIN pg_namespace tn ON tn.oid = target.relnamespace"
+            + " WHERE tn.nspname = ? AND target.relname = c.relname AND target.relkind = 'r')"
+            + " ORDER BY table_name, grantee, a.privilege_type";
+
+    // A privilege keyword as aclexplode reports it, e.g. SELECT or TRUNCATE. Anything else is
+    // skipped rather than spliced into a GRANT.
+    private static final Pattern PRIVILEGE = Pattern.compile("[A-Z]+");
 
     /** {@inheritDoc} */
     @Override public String identityColumnDefinition() {
@@ -121,5 +164,73 @@ public final class PostgresDialect implements SqlDialect {
 
     @Override public String selectSchemaSql(String schema) {
         return "SET search_path TO \"" + schema + "\"";
+    }
+
+    /**
+     * {@inheritDoc}
+     *
+     * <p>Read from the catalog ACLs ({@code aclexplode} over {@code pg_namespace.nspacl} and
+     * {@code pg_class.relacl}) of every other Tia schema the connecting user owns, so a role granted
+     * access on any branch's schema gets the same access on the new one. Grant options are not
+     * copied.
+     */
+    @Override
+    public List<String> siblingSchemaGrantStatements(Connection connection, String schema,
+                                                     String schemaPrefix) throws SQLException {
+        String prefixPattern = schemaPrefix.replace("\\", "\\\\").replace("_", "\\_")
+                .replace("%", "\\%") + "%";
+        List<String> statements = new ArrayList<>();
+        try (PreparedStatement query = connection.prepareStatement(SIBLING_SCHEMA_GRANTS_SQL)) {
+            query.setString(1, schema);
+            query.setString(2, prefixPattern);
+            try (ResultSet rows = query.executeQuery()) {
+                while (rows.next()) {
+                    String privilege = rows.getString("privilege_type");
+                    if (PRIVILEGE.matcher(privilege).matches()) {
+                        statements.add(grantSql(privilege, "SCHEMA " + quote(schema),
+                                rows.getString("grantee")));
+                    }
+                }
+            }
+        }
+        try (PreparedStatement query = connection.prepareStatement(SIBLING_TABLE_GRANTS_SQL)) {
+            query.setString(1, schema);
+            query.setString(2, prefixPattern);
+            query.setString(3, schema);
+            try (ResultSet rows = query.executeQuery()) {
+                while (rows.next()) {
+                    String privilege = rows.getString("privilege_type");
+                    if (PRIVILEGE.matcher(privilege).matches()) {
+                        statements.add(grantSql(privilege,
+                                quote(schema) + "." + quote(rows.getString("table_name")),
+                                rows.getString("grantee")));
+                    }
+                }
+            }
+        }
+        return statements;
+    }
+
+    /**
+     * Build one GRANT statement.
+     *
+     * @param privilege the privilege keyword, e.g. {@code SELECT}
+     * @param object the object clause, e.g. {@code SCHEMA "tia_main"} or {@code "tia_main"."tia_core"}
+     * @param grantee the role name, or {@code PUBLIC}
+     * @return the GRANT statement
+     */
+    static String grantSql(String privilege, String object, String grantee) {
+        String role = "PUBLIC".equals(grantee) ? "PUBLIC" : quote(grantee);
+        return "GRANT " + privilege + " ON " + object + " TO " + role;
+    }
+
+    /**
+     * Quote an identifier, doubling any embedded double quote.
+     *
+     * @param identifier the identifier to quote
+     * @return the quoted identifier
+     */
+    static String quote(String identifier) {
+        return "\"" + identifier.replace("\"", "\"\"") + "\"";
     }
 }

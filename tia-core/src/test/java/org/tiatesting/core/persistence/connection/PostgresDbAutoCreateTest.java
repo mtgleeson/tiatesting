@@ -2,17 +2,23 @@ package org.tiatesting.core.persistence.connection;
 
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
+import org.tiatesting.core.persistence.TiaPersistenceException;
 
 import java.io.IOException;
 import java.net.InetSocketAddress;
 import java.net.Socket;
 import java.sql.Connection;
 import java.sql.DriverManager;
+import java.sql.PreparedStatement;
+import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.sql.Statement;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.junit.jupiter.api.Assumptions.assumeTrue;
 
 /**
@@ -81,7 +87,7 @@ class PostgresDbAutoCreateTest {
         // given a reachable Postgres and a guaranteed-absent target database
         assumeTrue(pgReachable(), "spike Postgres not running");
         dropTestDatabase();
-        PostgresConnectionProvider provider = new PostgresConnectionProvider(targetUrl, USER, PASSWORD);
+        PostgresConnectionProvider provider = new PostgresConnectionProvider(targetUrl, USER, PASSWORD, true);
 
         // when a connection is requested for the missing database
         try (Connection connection = provider.get()) {
@@ -102,7 +108,7 @@ class PostgresDbAutoCreateTest {
         // given a reachable Postgres and the target database created by a first connect
         assumeTrue(pgReachable(), "spike Postgres not running");
         dropTestDatabase();
-        PostgresConnectionProvider provider = new PostgresConnectionProvider(targetUrl, USER, PASSWORD);
+        PostgresConnectionProvider provider = new PostgresConnectionProvider(targetUrl, USER, PASSWORD, true);
         try (Connection first = provider.get()) {
             assertNotNull(first);
         }
@@ -112,6 +118,35 @@ class PostgresDbAutoCreateTest {
             // then it succeeds directly without attempting another create
             assertNotNull(second);
             assertEquals(dbName, second.getCatalog());
+        }
+    }
+
+    /**
+     * A provider for a run that doesn't update the mapping doesn't create a missing database: it
+     * fails with the actionable error naming the mapping build, and the database stays absent.
+     *
+     * @throws SQLException if the drop or the catalog read fails
+     */
+    @Test
+    void doesNotCreateTheDatabaseWhenNotAllowedTo() throws SQLException {
+        // given a reachable Postgres, a guaranteed-absent target database and a provider that
+        // doesn't create databases
+        assumeTrue(pgReachable(), "spike Postgres not running");
+        dropTestDatabase();
+        PostgresConnectionProvider provider = new PostgresConnectionProvider(targetUrl, USER, PASSWORD, false);
+
+        // when a connection is requested for the missing database
+        TiaPersistenceException thrown = assertThrows(TiaPersistenceException.class, provider::get);
+
+        // then the error says to run a mapping build first, and the database wasn't created
+        assertTrue(thrown.getMessage().contains("tiaUpdateDBMapping=true"));
+        try (Connection maintenance = DriverManager.getConnection(MAINTENANCE_URL, USER, PASSWORD);
+             PreparedStatement query = maintenance.prepareStatement(
+                     "SELECT 1 FROM pg_database WHERE datname = ?")) {
+            query.setString(1, dbName);
+            try (ResultSet resultSet = query.executeQuery()) {
+                assertFalse(resultSet.next());
+            }
         }
     }
 }

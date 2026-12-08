@@ -58,7 +58,7 @@ class TestRunnerServiceFailedSuitesTest {
         tempDir.mkdirs();
         dataStore = new JdbcDataStore(new H2Dialect(),
                 new H2ConnectionProvider(H2ConnectionSettings.embedded(tempDir.getAbsolutePath())),
-                BranchSchema.schemaName("test", null));
+                BranchSchema.schemaName("test", null), true);
         service = new TestRunnerService(dataStore);
 
         TiaData tiaData = dataStore.getTiaData();

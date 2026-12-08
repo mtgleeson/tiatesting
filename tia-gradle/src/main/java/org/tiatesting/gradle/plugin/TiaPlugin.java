@@ -1021,14 +1021,31 @@ public class TiaPlugin implements Plugin<Project> {
      * schema it means. The SQL dialect comes from the {@code tia { ... }} connection settings, and
      * the embedded file path is shared with {@link #buildH2ConnectionSettings()} through
      * {@link #resolveDbFilePath()}, so both agree on the daemon-cwd-vs-projectDir resolution.
+     * Whether the datastore may create and migrate the Tia DB follows the project-level
+     * {@code updateDBMapping}; a test task resolves its own setting and calls
+     * {@link #buildDataStore(String, String, boolean)} instead.
      *
      * @param branch the VCS branch, the base of the schema name
      * @param schemaSuffix the schema suffix isolating one test task's datastore, or null for none
      * @return an open datastore the caller owns and closes
      */
     public DataStore buildDataStore(String branch, String schemaSuffix) {
+        return buildDataStore(branch, schemaSuffix, Boolean.TRUE.equals(getUpdateDBMapping()));
+    }
+
+    /**
+     * Open the datastore for a branch and a schema suffix, saying whether it may create and migrate
+     * the Tia DB. Only a run that updates the mapping does, so a run that doesn't can use a DB user
+     * with no DDL rights. See the "Read-only DB user for local runs" chapter in {@code WIKI.md}.
+     *
+     * @param branch the VCS branch, the base of the schema name
+     * @param schemaSuffix the schema suffix isolating one test task's datastore, or null for none
+     * @param managesSchema whether the run updates the mapping, and so may create and migrate the DB
+     * @return an open datastore the caller owns and closes
+     */
+    public DataStore buildDataStore(String branch, String schemaSuffix, boolean managesSchema) {
         return DataStoreFactory.fromConfig(resolveDbFilePath(), getDbUrl(), getDbUser(),
-                resolveDbPassword(), getDbDialect(), branch, schemaSuffix);
+                resolveDbPassword(), getDbDialect(), branch, schemaSuffix, managesSchema);
     }
 
     /**

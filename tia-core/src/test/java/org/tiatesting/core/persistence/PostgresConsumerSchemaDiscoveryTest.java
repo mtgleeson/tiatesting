@@ -113,7 +113,7 @@ class PostgresConsumerSchemaDiscoveryTest {
      */
     private static void trackIn(String branch, String groupArtifact) {
         try (DataStore dataStore = DataStoreFactory.fromConfig(null, POSTGRES_URL, POSTGRES_USER,
-                POSTGRES_PASSWORD, null, branch, null)) {
+                POSTGRES_PASSWORD, null, branch, null, true)) {
             dataStore.persistTrackedLibrary(new TrackedLibrary(groupArtifact, "/projects/lib", null));
         }
     }

@@ -49,7 +49,7 @@ class TestRunnerServiceHistoryDetailTest {
         tempDir = File.createTempFile("tia-runner-history-detail-", "");
         tempDir.delete();
         tempDir.mkdirs();
-        dataStore = new JdbcDataStore(new H2Dialect(), new H2ConnectionProvider(H2ConnectionSettings.embedded(tempDir.getAbsolutePath())), BranchSchema.schemaName("test", null));
+        dataStore = new JdbcDataStore(new H2Dialect(), new H2ConnectionProvider(H2ConnectionSettings.embedded(tempDir.getAbsolutePath())), BranchSchema.schemaName("test", null), true);
         dataStore.getTiaData();
         service = new TestRunnerService(dataStore);
 
@@ -130,7 +130,7 @@ class TestRunnerServiceHistoryDetailTest {
         failDir.mkdirs();
         JdbcDataStore throwingStore = new JdbcDataStore(new H2Dialect(),
                 new H2ConnectionProvider(H2ConnectionSettings.embedded(failDir.getAbsolutePath())),
-                BranchSchema.schemaName("test", null)) {
+                BranchSchema.schemaName("test", null), true) {
             @Override
             public void persistTestRunTriggers(String historyId, List<TestRunTrigger> triggers) {
                 throw new TiaPersistenceException(new RuntimeException("trigger write boom"));

@@ -97,6 +97,11 @@ class TiaTestExecutionListenerFailureTest {
         System.setProperty(TestRunIdentity.PROP_TEST_RUN_START_MS, "1000");
         System.setProperty(H2ConnectionSettings.PROP_DB_FILE_PATH, tempDir.getAbsolutePath());
         System.setProperty("tiaSelectedTests", SUITE);
+        // The listener doesn't update the mapping, so it no longer creates a missing Tia DB: create
+        // it here, as the mapping build would have.
+        try (DataStore dataStore = DataStoreFactory.fromSystemProperties("main", true)) {
+            dataStore.getTiaData();
+        }
 
         engine = new EngineDescriptor(UniqueId.forEngine("test-engine"), "test-engine");
         suite = container(engine, "class", ClassSource.from(SUITE));

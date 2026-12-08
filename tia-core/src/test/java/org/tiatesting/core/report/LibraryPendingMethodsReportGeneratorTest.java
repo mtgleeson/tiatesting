@@ -44,7 +44,7 @@ class LibraryPendingMethodsReportGeneratorTest {
         tempDir = File.createTempFile("tia-lib-pending-", "");
         tempDir.delete();
         tempDir.mkdirs();
-        dataStore = new JdbcDataStore(new H2Dialect(), new H2ConnectionProvider(H2ConnectionSettings.embedded(tempDir.getAbsolutePath())), BranchSchema.schemaName("test", null));
+        dataStore = new JdbcDataStore(new H2Dialect(), new H2ConnectionProvider(H2ConnectionSettings.embedded(tempDir.getAbsolutePath())), BranchSchema.schemaName("test", null), true);
         dataStore.getTiaData();
         generator = new LibraryPendingMethodsReportGenerator();
     }

@@ -8,6 +8,8 @@ import org.gradle.testfixtures.ProjectBuilder;
 import org.junit.jupiter.api.io.TempDir;
 import org.tiatesting.core.diff.SourceFileDiffContext;
 import org.tiatesting.core.persistence.CredentialResolver;
+import org.tiatesting.core.persistence.DataStore;
+import org.tiatesting.core.persistence.DataStoreFactory;
 import org.tiatesting.core.vcs.FileContentPair;
 import org.tiatesting.core.vcs.MappingDrift;
 import org.tiatesting.core.vcs.VCSReader;
@@ -69,6 +71,7 @@ class TiaTestTaskConfigurerCredentialsTest {
         TiaBaseTaskExtension extension = projectExtension(testTask);
         enableTia(extension, projectDir);
         extension.setDbPassword(SECRET);
+        createTiaDb(projectDir, null);
 
         // when
         runTiaTaskAction(testTask);
@@ -98,6 +101,7 @@ class TiaTestTaskConfigurerCredentialsTest {
         TiaBaseTaskExtension extension = projectExtension(testTask);
         enableTia(extension, projectDir);
         extension.setDbPasswordFile(passwordFile.getAbsolutePath());
+        createTiaDb(projectDir, null);
 
         // when
         runTiaTaskAction(testTask);
@@ -121,6 +125,7 @@ class TiaTestTaskConfigurerCredentialsTest {
         // given
         Test testTask = testTaskWithTiaApplied(projectDir);
         enableTia(projectExtension(testTask), projectDir);
+        createTiaDb(projectDir, null);
 
         // when
         runTiaTaskAction(testTask);
@@ -146,6 +151,7 @@ class TiaTestTaskConfigurerCredentialsTest {
         TiaBaseTaskExtension extension = projectExtension(testTask);
         enableTia(extension, projectDir);
         extension.setDbPassword("");
+        createTiaDb(projectDir, null);
 
         // when
         runTiaTaskAction(testTask);
@@ -193,6 +199,20 @@ class TiaTestTaskConfigurerCredentialsTest {
         extension.setClassFilesDirs("build/classes");
         extension.setSourceFilesDirs("src/main/java");
         extension.setTestFilesDirs("src/test/groovy");
+    }
+
+    /**
+     * Create the Tia DB the task's selection reads, as a mapping build would have. The task under
+     * test doesn't update the mapping, so it no longer creates a missing DB itself.
+     *
+     * @param projectDir the project directory holding the embedded database
+     * @param schemaSuffix the schema suffix the task resolves to, or null for none
+     */
+    private static void createTiaDb(final File projectDir, final String schemaSuffix) {
+        try (DataStore dataStore = DataStoreFactory.fromConfig(projectDir.getAbsolutePath(), null, "tia", "",
+                null, "main", schemaSuffix, true)) {
+            dataStore.getTiaData();
+        }
     }
 
     /**

@@ -56,7 +56,7 @@ class JdbcDataStoreConnectionLogTest {
 
         // when
         try {
-            new JdbcDataStore(new H2Dialect(), new StubConnectionProvider(summary), schema);
+            new JdbcDataStore(new H2Dialect(), new StubConnectionProvider(summary), schema, true);
         } finally {
             System.setErr(originalErr);
         }
@@ -77,7 +77,7 @@ class JdbcDataStoreConnectionLogTest {
 
         // when
         try {
-            new JdbcDataStore(new H2Dialect(), new StubConnectionProvider(summary), "   ");
+            new JdbcDataStore(new H2Dialect(), new StubConnectionProvider(summary), "   ", true);
         } finally {
             System.setErr(originalErr);
         }
