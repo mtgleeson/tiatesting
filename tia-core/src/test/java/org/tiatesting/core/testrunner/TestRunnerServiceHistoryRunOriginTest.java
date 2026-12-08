@@ -41,7 +41,7 @@ class TestRunnerServiceHistoryRunOriginTest {
         tempDir = File.createTempFile("tia-runner-origin-", "");
         tempDir.delete();
         tempDir.mkdirs();
-        dataStore = new JdbcDataStore(new H2Dialect(), new H2ConnectionProvider(H2ConnectionSettings.embedded(tempDir.getAbsolutePath())), BranchSchema.schemaName("test", null));
+        dataStore = new JdbcDataStore(new H2Dialect(), new H2ConnectionProvider(H2ConnectionSettings.embedded(tempDir.getAbsolutePath())), BranchSchema.schemaName("test", null), true);
         dataStore.getTiaData();
         service = new TestRunnerService(dataStore);
 

@@ -104,7 +104,7 @@ public final class ProfileSelectTests {
                 ? H2ConnectionSettings.embedded(args.outDb)
                 : H2ConnectionSettings.server(args.url, args.user, args.password);
         JdbcDataStore dataStore = new JdbcDataStore(new H2Dialect(), new H2ConnectionProvider(settings),
-                BranchSchema.schemaName(args.branch, null));
+                BranchSchema.schemaName(args.branch, null), true);
         long tConstruct = System.nanoTime();
         printPhase("Phase 1 - JdbcDataStore construction", t0, tConstruct);
 

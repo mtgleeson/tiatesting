@@ -83,6 +83,7 @@ class TiaTestTaskConfigurerDistributedTest {
 
         /** The schema suffix the last datastore was opened with. */
         String lastSchemaSuffix;
+        Boolean lastManagesSchema;
 
         /** When set, reading the tracked suites fails, as a dropped server connection would. */
         boolean failTrackedSuitesRead;
@@ -135,11 +136,15 @@ class TiaTestTaskConfigurerDistributedTest {
          * @param branch the VCS branch name whose schema the store selects
          * @param schemaSuffix the schema suffix, recorded for the tests that check it; the store
          *                     itself ignores it
+         * @param managesSchema whether the run updates the mapping; the store ignores it and always
+         *                      manages its schema, as the test's own setup creates the DB
          * @return an embedded datastore the caller owns and closes
          */
         @Override
-        public DataStore buildDataStore(final String branch, final String schemaSuffix) {
+        public DataStore buildDataStore(final String branch, final String schemaSuffix,
+                                        final boolean managesSchema) {
             lastSchemaSuffix = schemaSuffix;
+            lastManagesSchema = managesSchema;
             DataStore store = openStore(dbDir, branch);
             if (!failTrackedSuitesRead) {
                 return store;
@@ -170,7 +175,7 @@ class TiaTestTaskConfigurerDistributedTest {
     private static JdbcDataStore openStore(final File dbDir, final String branch) {
         return new JdbcDataStore(new H2Dialect(),
                 new H2ConnectionProvider(H2ConnectionSettings.embedded(dbDir.getAbsolutePath())),
-                BranchSchema.schemaName(branch, null));
+                BranchSchema.schemaName(branch, null), true);
     }
 
     /**
@@ -466,6 +471,61 @@ class TiaTestTaskConfigurerDistributedTest {
         TestPlugin plugin = (TestPlugin) testTask.getProject().getPlugins()
                 .withType(TiaPlugin.class).stream().findFirst().orElseThrow(IllegalStateException::new);
         assertEquals("it", plugin.lastSchemaSuffix);
+    }
+
+    /**
+     * Verify a runner whose task doesn't update the mapping opens its datastore without schema
+     * management, so it can run as a DB user with no DDL rights.
+     *
+     * @param projectDir a temporary directory to root the Gradle project and the database at
+     */
+    @org.junit.jupiter.api.Test
+    void shouldClaimWithoutManagingTheSchemaWhenTheTaskDoesNotUpdateTheMapping(@TempDir File projectDir) {
+        // given
+        File dbDir = newDbDir(projectDir);
+        persistPlan(dbDir, "run-34", PLAN_COMMIT, twoGroupAssignment());
+        Test testTask = testTaskWithTiaApplied(projectDir, dbDir);
+        TiaBaseTaskExtension extension = projectExtension(testTask);
+        enableTia(extension, projectDir);
+        extension.setDbUrl(SHARED_DB_URL);
+        extension.setDistributed(Boolean.TRUE);
+        extension.setRunId("run-34");
+        extension.setUpdateDBMapping(Boolean.FALSE);
+
+        // when
+        runTiaTaskAction(testTask);
+
+        // then
+        TestPlugin plugin = (TestPlugin) testTask.getProject().getPlugins()
+                .withType(TiaPlugin.class).stream().findFirst().orElseThrow(IllegalStateException::new);
+        assertEquals(Boolean.FALSE, plugin.lastManagesSchema);
+    }
+
+    /**
+     * Verify a runner whose task updates the mapping opens its datastore with schema management.
+     *
+     * @param projectDir a temporary directory to root the Gradle project and the database at
+     */
+    @org.junit.jupiter.api.Test
+    void shouldClaimManagingTheSchemaWhenTheTaskUpdatesTheMapping(@TempDir File projectDir) {
+        // given
+        File dbDir = newDbDir(projectDir);
+        persistPlan(dbDir, "run-35", PLAN_COMMIT, twoGroupAssignment());
+        Test testTask = testTaskWithTiaApplied(projectDir, dbDir);
+        TiaBaseTaskExtension extension = projectExtension(testTask);
+        enableTia(extension, projectDir);
+        extension.setDbUrl(SHARED_DB_URL);
+        extension.setDistributed(Boolean.TRUE);
+        extension.setRunId("run-35");
+        extension.setUpdateDBMapping(Boolean.TRUE);
+
+        // when
+        runTiaTaskAction(testTask);
+
+        // then
+        TestPlugin plugin = (TestPlugin) testTask.getProject().getPlugins()
+                .withType(TiaPlugin.class).stream().findFirst().orElseThrow(IllegalStateException::new);
+        assertEquals(Boolean.TRUE, plugin.lastManagesSchema);
     }
 
     /**

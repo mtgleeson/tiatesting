@@ -48,8 +48,8 @@ class SchemaPerBranchIsolationTest {
     @Test
     void h2StoresOnDifferentBranchesAreIsolated(@TempDir Path dir) {
         // given two H2 stores against the same database directory, differing only in branch
-        DataStore storeA = DataStoreFactory.fromConfig(dir.toString(), null, "tia", "", null, BRANCH_A, null);
-        DataStore storeB = DataStoreFactory.fromConfig(dir.toString(), null, "tia", "", null, BRANCH_B, null);
+        DataStore storeA = DataStoreFactory.fromConfig(dir.toString(), null, "tia", "", null, BRANCH_A, null, true);
+        DataStore storeB = DataStoreFactory.fromConfig(dir.toString(), null, "tia", "", null, BRANCH_B, null, true);
 
         // when / then each branch persists into and reads back only its own schema
         assertBranchesIsolated(storeA, storeB);
@@ -69,9 +69,9 @@ class SchemaPerBranchIsolationTest {
         dropBranchSchemas();
 
         DataStore storeA = DataStoreFactory.fromConfig(null, POSTGRES_URL, POSTGRES_USER, POSTGRES_PASSWORD,
-                null, BRANCH_A, null);
+                null, BRANCH_A, null, true);
         DataStore storeB = DataStoreFactory.fromConfig(null, POSTGRES_URL, POSTGRES_USER, POSTGRES_PASSWORD,
-                null, BRANCH_B, null);
+                null, BRANCH_B, null, true);
 
         // when / then each branch persists into and reads back only its own schema
         assertBranchesIsolated(storeA, storeB);

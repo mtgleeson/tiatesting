@@ -60,7 +60,7 @@ class JdbcDataStoreDistributedPlanTest {
         tempDir.mkdirs();
         dataStore = new JdbcDataStore(new H2Dialect(),
                 new H2ConnectionProvider(H2ConnectionSettings.embedded(tempDir.getAbsolutePath())),
-                BranchSchema.schemaName("test", null));
+                BranchSchema.schemaName("test", null), true);
         dataStore.getTiaData();
     }
 
@@ -137,7 +137,7 @@ class JdbcDataStoreDistributedPlanTest {
         freshTempDir.mkdirs();
         JdbcDataStore freshDataStore = new JdbcDataStore(new H2Dialect(),
                 new H2ConnectionProvider(H2ConnectionSettings.embedded(freshTempDir.getAbsolutePath())),
-                BranchSchema.schemaName("test", null));
+                BranchSchema.schemaName("test", null), true);
         try {
             DistributedRunPlan plan = samplePlan("run-1", null);
 

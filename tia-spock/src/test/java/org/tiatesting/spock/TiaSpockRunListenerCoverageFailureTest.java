@@ -48,7 +48,7 @@ class TiaSpockRunListenerCoverageFailureTest {
         tempDir.mkdirs();
         dataStore = new JdbcDataStore(new H2Dialect(),
                 new H2ConnectionProvider(H2ConnectionSettings.embedded(tempDir.getAbsolutePath())),
-                BranchSchema.schemaName(BRANCH, null));
+                BranchSchema.schemaName(BRANCH, null), true);
         dataStore.getTiaData();
     }
 

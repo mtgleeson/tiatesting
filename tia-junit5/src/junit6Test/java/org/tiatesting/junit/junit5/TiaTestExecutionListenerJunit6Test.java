@@ -68,6 +68,11 @@ class TiaTestExecutionListenerJunit6Test {
         System.setProperty(TestRunIdentity.PROP_TEST_RUN_START_MS, "1000");
         System.setProperty("tiaSelectedTests", String.join(",", PASSING, NESTED, FAILING));
         System.setProperty(H2ConnectionSettings.PROP_DB_FILE_PATH, tempDir.toAbsolutePath().toString());
+        // The listener doesn't update the mapping, so it no longer creates a missing Tia DB: create
+        // it here, as the mapping build would have.
+        try (DataStore dataStore = DataStoreFactory.fromSystemProperties("main", true)) {
+            dataStore.getTiaData();
+        }
     }
 
     /**

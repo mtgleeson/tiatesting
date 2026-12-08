@@ -64,7 +64,7 @@ public final class GenerateLargeTiaDb {
         long t0 = System.currentTimeMillis();
         JdbcDataStore bootstrap = new JdbcDataStore(new H2Dialect(),
                 new H2ConnectionProvider(H2ConnectionSettings.embedded(parsed.outDb)),
-                BranchSchema.schemaName(parsed.branch, null));
+                BranchSchema.schemaName(parsed.branch, null), true);
         bootstrap.getTiaData();
         System.out.println("Schema created in " + (System.currentTimeMillis() - t0) + " ms");
 

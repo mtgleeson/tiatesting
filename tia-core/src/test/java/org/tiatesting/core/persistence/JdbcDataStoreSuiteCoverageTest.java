@@ -33,7 +33,7 @@ class JdbcDataStoreSuiteCoverageTest {
     @Test
     void readTestSuiteCoverage_returnsOnlyTheNamedSuitesCoverage(@TempDir Path dir) {
         // given
-        DataStore store = DataStoreFactory.fromConfig(dir.toString(), null, "tia", "", null, "main", null);
+        DataStore store = DataStoreFactory.fromConfig(dir.toString(), null, "tia", "", null, "main", null, true);
         try {
             store.getTiaData();
             Map<String, TestSuiteTracker> suites = new HashMap<>();
@@ -68,7 +68,7 @@ class JdbcDataStoreSuiteCoverageTest {
     @Test
     void readTestSuiteCoverage_noSuitesNamed_returnsEmpty(@TempDir Path dir) {
         // given
-        DataStore store = DataStoreFactory.fromConfig(dir.toString(), null, "tia", "", null, "main", null);
+        DataStore store = DataStoreFactory.fromConfig(dir.toString(), null, "tia", "", null, "main", null, true);
         try {
             store.getTiaData();
 

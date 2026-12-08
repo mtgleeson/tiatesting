@@ -163,7 +163,7 @@ class HtmlReportGeneratorSmokeTest {
         dbDir.mkdirs();
         H2ConnectionSettings settings = H2ConnectionSettings.embedded(dbDir.getAbsolutePath());
         JdbcDataStore dataStore = new JdbcDataStore(new H2Dialect(), new H2ConnectionProvider(settings),
-                BranchSchema.schemaName("trigger-branch", null));
+                BranchSchema.schemaName("trigger-branch", null), true);
         TiaData tiaData = dataStore.getTiaData();
         tiaData.setPendingLibraryImpactedMethods(Collections.emptyList());
 

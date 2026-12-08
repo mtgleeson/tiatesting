@@ -36,7 +36,7 @@ class SchemaManagerTest {
         // given a schema manager over an empty embedded H2 database
         H2ConnectionProvider provider = new H2ConnectionProvider(H2ConnectionSettings.embedded(dir.toString()));
         H2Dialect dialect = new H2Dialect();
-        SchemaManager schemaManager = new SchemaManager(dialect, opening(provider, new AtomicInteger()), provider.jdbcUrl());
+        SchemaManager schemaManager = new SchemaManager(dialect, opening(provider, new AtomicInteger()), provider.jdbcUrl(), true);
 
         try (Connection connection = provider.get()) {
             // when the schema is ensured for the first time
@@ -58,7 +58,7 @@ class SchemaManagerTest {
         // given a schema manager over an empty embedded H2 database, and every table name
         // TiaSchema declares
         H2ConnectionProvider provider = new H2ConnectionProvider(H2ConnectionSettings.embedded(dir.toString()));
-        SchemaManager schemaManager = new SchemaManager(new H2Dialect(), opening(provider, new AtomicInteger()), provider.jdbcUrl());
+        SchemaManager schemaManager = new SchemaManager(new H2Dialect(), opening(provider, new AtomicInteger()), provider.jdbcUrl(), true);
         List<String> tableNames = declaredTableNames();
 
         try (Connection connection = provider.get()) {
@@ -79,7 +79,7 @@ class SchemaManagerTest {
     void groupSuiteRowsCarryObservedAndUnrunnableFlagsDefaultingToFalse(@TempDir Path dir) throws Exception {
         // given a freshly bootstrapped database
         H2ConnectionProvider provider = new H2ConnectionProvider(H2ConnectionSettings.embedded(dir.toString()));
-        SchemaManager schemaManager = new SchemaManager(new H2Dialect(), opening(provider, new AtomicInteger()), provider.jdbcUrl());
+        SchemaManager schemaManager = new SchemaManager(new H2Dialect(), opening(provider, new AtomicInteger()), provider.jdbcUrl(), true);
 
         try (Connection connection = provider.get()) {
             schemaManager.ensureSchema(connection);
@@ -107,7 +107,7 @@ class SchemaManagerTest {
         // given an existing DB whose group-suite table predates the observed/unrunnable flags
         H2ConnectionProvider provider = new H2ConnectionProvider(H2ConnectionSettings.embedded(dir.toString()));
         try (Connection connection = provider.get()) {
-            new SchemaManager(new H2Dialect(), opening(provider, new AtomicInteger()), provider.jdbcUrl())
+            new SchemaManager(new H2Dialect(), opening(provider, new AtomicInteger()), provider.jdbcUrl(), true)
                     .ensureSchema(connection);
             try (Statement statement = connection.createStatement()) {
                 statement.execute("ALTER TABLE " + TiaSchema.TABLE_TIA_DISTRIBUTED_RUN_GROUP_SUITE
@@ -118,10 +118,10 @@ class SchemaManagerTest {
 
             // when two fresh managers (two later JVMs) ensure the schema in turn
             AtomicInteger openedByFirst = new AtomicInteger();
-            boolean existed = new SchemaManager(new H2Dialect(), opening(provider, openedByFirst), provider.jdbcUrl())
+            boolean existed = new SchemaManager(new H2Dialect(), opening(provider, openedByFirst), provider.jdbcUrl(), true)
                     .ensureSchema(connection);
             AtomicInteger openedBySecond = new AtomicInteger();
-            new SchemaManager(new H2Dialect(), opening(provider, openedBySecond), provider.jdbcUrl())
+            new SchemaManager(new H2Dialect(), opening(provider, openedBySecond), provider.jdbcUrl(), true)
                     .ensureSchema(connection);
 
             // then the first adds both columns on a connection of its own, and the second finds
@@ -144,7 +144,7 @@ class SchemaManagerTest {
         // given an existing DB whose history and selection-staging tables predate the counter
         H2ConnectionProvider provider = new H2ConnectionProvider(H2ConnectionSettings.embedded(dir.toString()));
         try (Connection connection = provider.get()) {
-            new SchemaManager(new H2Dialect(), opening(provider, new AtomicInteger()), provider.jdbcUrl())
+            new SchemaManager(new H2Dialect(), opening(provider, new AtomicInteger()), provider.jdbcUrl(), true)
                     .ensureSchema(connection);
             try (Statement statement = connection.createStatement()) {
                 statement.execute("ALTER TABLE " + TiaSchema.TABLE_TIA_TEST_RUN_HISTORY
@@ -155,10 +155,10 @@ class SchemaManagerTest {
 
             // when two fresh managers (two later JVMs) ensure the schema in turn
             AtomicInteger openedByFirst = new AtomicInteger();
-            boolean existed = new SchemaManager(new H2Dialect(), opening(provider, openedByFirst), provider.jdbcUrl())
+            boolean existed = new SchemaManager(new H2Dialect(), opening(provider, openedByFirst), provider.jdbcUrl(), true)
                     .ensureSchema(connection);
             AtomicInteger openedBySecond = new AtomicInteger();
-            new SchemaManager(new H2Dialect(), opening(provider, openedBySecond), provider.jdbcUrl())
+            new SchemaManager(new H2Dialect(), opening(provider, openedBySecond), provider.jdbcUrl(), true)
                     .ensureSchema(connection);
 
             // then the first adds the column to both tables on a connection of its own, and the
@@ -185,7 +185,7 @@ class SchemaManagerTest {
         // given an existing DB created before the run and contribution tables existed
         H2ConnectionProvider provider = new H2ConnectionProvider(H2ConnectionSettings.embedded(dir.toString()));
         try (Connection connection = provider.get()) {
-            new SchemaManager(new H2Dialect(), opening(provider, new AtomicInteger()), provider.jdbcUrl())
+            new SchemaManager(new H2Dialect(), opening(provider, new AtomicInteger()), provider.jdbcUrl(), true)
                     .ensureSchema(connection);
             try (Statement statement = connection.createStatement()) {
                 statement.execute("DROP TABLE " + TiaSchema.TABLE_TIA_TEST_RUN_JVM);
@@ -194,10 +194,10 @@ class SchemaManagerTest {
 
             // when two fresh managers (two later JVMs) ensure the schema in turn
             AtomicInteger openedByFirst = new AtomicInteger();
-            new SchemaManager(new H2Dialect(), opening(provider, openedByFirst), provider.jdbcUrl())
+            new SchemaManager(new H2Dialect(), opening(provider, openedByFirst), provider.jdbcUrl(), true)
                     .ensureSchema(connection);
             AtomicInteger openedBySecond = new AtomicInteger();
-            new SchemaManager(new H2Dialect(), opening(provider, openedBySecond), provider.jdbcUrl())
+            new SchemaManager(new H2Dialect(), opening(provider, openedBySecond), provider.jdbcUrl(), true)
                     .ensureSchema(connection);
 
             // then the first creates both tables on a connection of its own, and the second opens nothing
@@ -217,7 +217,7 @@ class SchemaManagerTest {
         // given an existing DB whose distributed-run table predates the column and holds one run
         H2ConnectionProvider provider = new H2ConnectionProvider(H2ConnectionSettings.embedded(dir.toString()));
         try (Connection connection = provider.get()) {
-            new SchemaManager(new H2Dialect(), opening(provider, new AtomicInteger()), provider.jdbcUrl())
+            new SchemaManager(new H2Dialect(), opening(provider, new AtomicInteger()), provider.jdbcUrl(), true)
                     .ensureSchema(connection);
             try (Statement statement = connection.createStatement()) {
                 statement.execute("ALTER TABLE " + TiaSchema.TABLE_TIA_DISTRIBUTED_RUN
@@ -230,10 +230,10 @@ class SchemaManagerTest {
 
             // when two fresh managers (two later JVMs) ensure the schema in turn
             AtomicInteger openedByFirst = new AtomicInteger();
-            boolean existed = new SchemaManager(new H2Dialect(), opening(provider, openedByFirst), provider.jdbcUrl())
+            boolean existed = new SchemaManager(new H2Dialect(), opening(provider, openedByFirst), provider.jdbcUrl(), true)
                     .ensureSchema(connection);
             AtomicInteger openedBySecond = new AtomicInteger();
-            new SchemaManager(new H2Dialect(), opening(provider, openedBySecond), provider.jdbcUrl())
+            new SchemaManager(new H2Dialect(), opening(provider, openedBySecond), provider.jdbcUrl(), true)
                     .ensureSchema(connection);
 
             // then the first adds the column and index on a connection of its own, the existing row
@@ -265,7 +265,7 @@ class SchemaManagerTest {
         // given an existing DB whose group table still stores the figures on its row
         H2ConnectionProvider provider = new H2ConnectionProvider(H2ConnectionSettings.embedded(dir.toString()));
         try (Connection connection = provider.get()) {
-            new SchemaManager(new H2Dialect(), opening(provider, new AtomicInteger()), provider.jdbcUrl())
+            new SchemaManager(new H2Dialect(), opening(provider, new AtomicInteger()), provider.jdbcUrl(), true)
                     .ensureSchema(connection);
             try (Statement statement = connection.createStatement()) {
                 statement.execute("ALTER TABLE " + TiaSchema.TABLE_TIA_DISTRIBUTED_RUN_GROUP + " ADD COLUMN "
@@ -280,10 +280,10 @@ class SchemaManagerTest {
 
             // when two fresh managers (two later JVMs) ensure the schema in turn
             AtomicInteger openedByFirst = new AtomicInteger();
-            new SchemaManager(new H2Dialect(), opening(provider, openedByFirst), provider.jdbcUrl())
+            new SchemaManager(new H2Dialect(), opening(provider, openedByFirst), provider.jdbcUrl(), true)
                     .ensureSchema(connection);
             AtomicInteger openedBySecond = new AtomicInteger();
-            new SchemaManager(new H2Dialect(), opening(provider, openedBySecond), provider.jdbcUrl())
+            new SchemaManager(new H2Dialect(), opening(provider, openedBySecond), provider.jdbcUrl(), true)
                     .ensureSchema(connection);
 
             // then the first drops all four columns on a connection of its own, and the second
@@ -312,7 +312,7 @@ class SchemaManagerTest {
         // given a schema manager that has already bootstrapped an empty database
         H2ConnectionProvider provider = new H2ConnectionProvider(H2ConnectionSettings.embedded(dir.toString()));
         AtomicInteger connectionsOpened = new AtomicInteger();
-        SchemaManager schemaManager = new SchemaManager(new H2Dialect(), opening(provider, connectionsOpened), provider.jdbcUrl());
+        SchemaManager schemaManager = new SchemaManager(new H2Dialect(), opening(provider, connectionsOpened), provider.jdbcUrl(), true);
 
         try (Connection connection = provider.get()) {
             schemaManager.ensureSchema(connection);
@@ -335,12 +335,12 @@ class SchemaManagerTest {
         // given a database bootstrapped by one schema manager
         H2ConnectionProvider provider = new H2ConnectionProvider(H2ConnectionSettings.embedded(dir.toString()));
         try (Connection connection = provider.get()) {
-            new SchemaManager(new H2Dialect(), opening(provider, new AtomicInteger()), provider.jdbcUrl())
+            new SchemaManager(new H2Dialect(), opening(provider, new AtomicInteger()), provider.jdbcUrl(), true)
                     .ensureSchema(connection);
 
             // when a second, fresh manager ensures the same schema
             AtomicInteger connectionsOpened = new AtomicInteger();
-            boolean existed = new SchemaManager(new H2Dialect(), opening(provider, connectionsOpened), provider.jdbcUrl())
+            boolean existed = new SchemaManager(new H2Dialect(), opening(provider, connectionsOpened), provider.jdbcUrl(), true)
                     .ensureSchema(connection);
 
             // then it sees the existing DB and does not run the create path
@@ -392,7 +392,7 @@ class SchemaManagerTest {
         // given an existing DB whose run table predates the column and holds one run
         H2ConnectionProvider provider = new H2ConnectionProvider(H2ConnectionSettings.embedded(dir.toString()));
         try (Connection connection = provider.get()) {
-            new SchemaManager(new H2Dialect(), opening(provider, new AtomicInteger()), provider.jdbcUrl())
+            new SchemaManager(new H2Dialect(), opening(provider, new AtomicInteger()), provider.jdbcUrl(), true)
                     .ensureSchema(connection);
             try (Statement statement = connection.createStatement()) {
                 statement.execute("ALTER TABLE " + TiaSchema.TABLE_TIA_TEST_RUN
@@ -402,10 +402,10 @@ class SchemaManagerTest {
 
             // when two fresh managers (two later JVMs) ensure the schema in turn
             AtomicInteger openedByFirst = new AtomicInteger();
-            boolean existed = new SchemaManager(new H2Dialect(), opening(provider, openedByFirst), provider.jdbcUrl())
+            boolean existed = new SchemaManager(new H2Dialect(), opening(provider, openedByFirst), provider.jdbcUrl(), true)
                     .ensureSchema(connection);
             AtomicInteger openedBySecond = new AtomicInteger();
-            new SchemaManager(new H2Dialect(), opening(provider, openedBySecond), provider.jdbcUrl())
+            new SchemaManager(new H2Dialect(), opening(provider, openedBySecond), provider.jdbcUrl(), true)
                     .ensureSchema(connection);
 
             // then the first adds the column on a connection of its own, the existing run reads
@@ -431,7 +431,7 @@ class SchemaManagerTest {
         H2ConnectionProvider provider = new H2ConnectionProvider(H2ConnectionSettings.embedded(dir.toString()));
         String longName = LongTriggerNames.highArityConstructorDescriptor();
         try (Connection connection = provider.get()) {
-            new SchemaManager(new H2Dialect(), opening(provider, new AtomicInteger()), provider.jdbcUrl())
+            new SchemaManager(new H2Dialect(), opening(provider, new AtomicInteger()), provider.jdbcUrl(), true)
                     .ensureSchema(connection);
             try (Statement statement = connection.createStatement()) {
                 for (String table : new String[]{TiaSchema.TABLE_TIA_TEST_RUN_HISTORY_TRIGGER,
@@ -445,10 +445,10 @@ class SchemaManagerTest {
 
             // when two fresh managers (two later JVMs) ensure the schema in turn
             AtomicInteger openedByFirst = new AtomicInteger();
-            boolean existed = new SchemaManager(new H2Dialect(), opening(provider, openedByFirst), provider.jdbcUrl())
+            boolean existed = new SchemaManager(new H2Dialect(), opening(provider, openedByFirst), provider.jdbcUrl(), true)
                     .ensureSchema(connection);
             AtomicInteger openedBySecond = new AtomicInteger();
-            new SchemaManager(new H2Dialect(), opening(provider, openedBySecond), provider.jdbcUrl())
+            new SchemaManager(new H2Dialect(), opening(provider, openedBySecond), provider.jdbcUrl(), true)
                     .ensureSchema(connection);
 
             // then the first widens both columns on a connection of its own, the second finds them
@@ -494,7 +494,7 @@ class SchemaManagerTest {
         String longSuite = "com.example." + repeat('s', 400);
         String longSourceDirs = repeat('d', 3000);
         try (Connection connection = provider.get()) {
-            new SchemaManager(new H2Dialect(), opening(provider, new AtomicInteger()), provider.jdbcUrl())
+            new SchemaManager(new H2Dialect(), opening(provider, new AtomicInteger()), provider.jdbcUrl(), true)
                     .ensureSchema(connection);
             try (Statement statement = connection.createStatement()) {
                 statement.execute("ALTER TABLE " + TiaSchema.TABLE_TIA_TEST_SUITES_FAILED + " ALTER COLUMN "
@@ -507,10 +507,10 @@ class SchemaManagerTest {
 
             // when two fresh managers (two later JVMs) ensure the schema in turn
             AtomicInteger openedByFirst = new AtomicInteger();
-            new SchemaManager(new H2Dialect(), opening(provider, openedByFirst), provider.jdbcUrl())
+            new SchemaManager(new H2Dialect(), opening(provider, openedByFirst), provider.jdbcUrl(), true)
                     .ensureSchema(connection);
             AtomicInteger openedBySecond = new AtomicInteger();
-            new SchemaManager(new H2Dialect(), opening(provider, openedBySecond), provider.jdbcUrl())
+            new SchemaManager(new H2Dialect(), opening(provider, openedBySecond), provider.jdbcUrl(), true)
                     .ensureSchema(connection);
 
             // then the first widens both columns on a connection of its own, the second opens
@@ -551,7 +551,7 @@ class SchemaManagerTest {
         H2ConnectionProvider provider = new H2ConnectionProvider(H2ConnectionSettings.embedded(dir.toString()));
         String longSourceDirs = repeat('d', 3000);
         try (Connection connection = provider.get()) {
-            new SchemaManager(new H2Dialect(), opening(provider, new AtomicInteger()), provider.jdbcUrl())
+            new SchemaManager(new H2Dialect(), opening(provider, new AtomicInteger()), provider.jdbcUrl(), true)
                     .ensureSchema(connection);
             try (Statement statement = connection.createStatement()) {
                 // when a library listing more than 2000 characters of source dirs is written
@@ -592,7 +592,7 @@ class SchemaManagerTest {
         H2ConnectionProvider provider = new H2ConnectionProvider(H2ConnectionSettings.embedded(dir.toString()));
         String longName = LongTriggerNames.highArityConstructorDescriptor();
         try (Connection connection = provider.get()) {
-            new SchemaManager(new H2Dialect(), opening(provider, new AtomicInteger()), provider.jdbcUrl())
+            new SchemaManager(new H2Dialect(), opening(provider, new AtomicInteger()), provider.jdbcUrl(), true)
                     .ensureSchema(connection);
             try (Statement statement = connection.createStatement()) {
                 statement.execute("INSERT INTO " + TiaSchema.TABLE_TIA_TEST_RUN_HISTORY + " ("
@@ -653,7 +653,7 @@ class SchemaManagerTest {
         // given
         H2ConnectionProvider provider = new H2ConnectionProvider(H2ConnectionSettings.embedded(dir.toString()));
         try (Connection connection = provider.get()) {
-            new SchemaManager(new H2Dialect(), opening(provider, new AtomicInteger()), provider.jdbcUrl())
+            new SchemaManager(new H2Dialect(), opening(provider, new AtomicInteger()), provider.jdbcUrl(), true)
                     .ensureSchema(connection);
             try (Statement statement = connection.createStatement()) {
                 for (String column : droppedColumns) {
@@ -669,10 +669,10 @@ class SchemaManagerTest {
 
             // when
             AtomicInteger openedByFirst = new AtomicInteger();
-            boolean existed = new SchemaManager(new H2Dialect(), opening(provider, openedByFirst), provider.jdbcUrl())
+            boolean existed = new SchemaManager(new H2Dialect(), opening(provider, openedByFirst), provider.jdbcUrl(), true)
                     .ensureSchema(connection);
             AtomicInteger openedBySecond = new AtomicInteger();
-            new SchemaManager(new H2Dialect(), opening(provider, openedBySecond), provider.jdbcUrl())
+            new SchemaManager(new H2Dialect(), opening(provider, openedBySecond), provider.jdbcUrl(), true)
                     .ensureSchema(connection);
 
             // then
@@ -696,7 +696,7 @@ class SchemaManagerTest {
         // given an existing DB whose library tables predate the line columns and hold one library
         H2ConnectionProvider provider = new H2ConnectionProvider(H2ConnectionSettings.embedded(dir.toString()));
         try (Connection connection = provider.get()) {
-            new SchemaManager(new H2Dialect(), opening(provider, new AtomicInteger()), provider.jdbcUrl())
+            new SchemaManager(new H2Dialect(), opening(provider, new AtomicInteger()), provider.jdbcUrl(), true)
                     .ensureSchema(connection);
             try (Statement statement = connection.createStatement()) {
                 statement.execute("ALTER TABLE " + TiaSchema.TABLE_TIA_LIBRARY
@@ -709,10 +709,10 @@ class SchemaManagerTest {
 
             // when two fresh managers (two later JVMs) ensure the schema in turn
             AtomicInteger openedByFirst = new AtomicInteger();
-            boolean existed = new SchemaManager(new H2Dialect(), opening(provider, openedByFirst), provider.jdbcUrl())
+            boolean existed = new SchemaManager(new H2Dialect(), opening(provider, openedByFirst), provider.jdbcUrl(), true)
                     .ensureSchema(connection);
             AtomicInteger openedBySecond = new AtomicInteger();
-            new SchemaManager(new H2Dialect(), opening(provider, openedBySecond), provider.jdbcUrl())
+            new SchemaManager(new H2Dialect(), opening(provider, openedBySecond), provider.jdbcUrl(), true)
                     .ensureSchema(connection);
 
             // then the first adds both columns on a connection of its own, the existing library

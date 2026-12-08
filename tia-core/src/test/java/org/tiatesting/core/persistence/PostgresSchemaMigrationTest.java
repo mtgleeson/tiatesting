@@ -108,7 +108,7 @@ class PostgresSchemaMigrationTest {
     void existingPostgresSchemaMissingTheGroupSuiteFlagsGetsThemAdded() throws Exception {
         // given a schema created by one store, then stripped back to the pre-flag table shape
         DataStore creator = DataStoreFactory.fromConfig(null, POSTGRES_URL, POSTGRES_USER, POSTGRES_PASSWORD,
-                null, BRANCH, null);
+                null, BRANCH, null, true);
         creator.getTiaData();
         creator.close();
         executeInBranchSchema(
@@ -117,7 +117,7 @@ class PostgresSchemaMigrationTest {
 
         // when a later store makes first contact
         postgresStore = DataStoreFactory.fromConfig(null, POSTGRES_URL, POSTGRES_USER, POSTGRES_PASSWORD,
-                null, BRANCH, null);
+                null, BRANCH, null, true);
         postgresStore.getTiaData();
 
         // then both columns are back
@@ -134,7 +134,7 @@ class PostgresSchemaMigrationTest {
     void existingPostgresSchemaMissingTheTestSupportCounterGetsItAdded() throws Exception {
         // given a schema created by one store, then stripped back to the pre-counter table shapes
         DataStore creator = DataStoreFactory.fromConfig(null, POSTGRES_URL, POSTGRES_USER, POSTGRES_PASSWORD,
-                null, BRANCH, null);
+                null, BRANCH, null, true);
         creator.getTiaData();
         creator.close();
         executeInBranchSchema(
@@ -145,7 +145,7 @@ class PostgresSchemaMigrationTest {
 
         // when a later store makes first contact
         postgresStore = DataStoreFactory.fromConfig(null, POSTGRES_URL, POSTGRES_USER, POSTGRES_PASSWORD,
-                null, BRANCH, null);
+                null, BRANCH, null, true);
         postgresStore.getTiaData();
 
         // then the column is back on both tables
@@ -166,7 +166,7 @@ class PostgresSchemaMigrationTest {
     void existingPostgresSchemaMissingTheCoverageFailureColumnGetsItAdded() throws Exception {
         // given a schema created by one store, then stripped back to the pre-column run table
         DataStore creator = DataStoreFactory.fromConfig(null, POSTGRES_URL, POSTGRES_USER, POSTGRES_PASSWORD,
-                null, BRANCH, null);
+                null, BRANCH, null, true);
         creator.getTiaData();
         creator.close();
         executeInBranchSchema(
@@ -174,7 +174,7 @@ class PostgresSchemaMigrationTest {
 
         // when a later store makes first contact and records a failure
         postgresStore = DataStoreFactory.fromConfig(null, POSTGRES_URL, POSTGRES_USER, POSTGRES_PASSWORD,
-                null, BRANCH, null);
+                null, BRANCH, null, true);
         postgresStore.getTiaData();
         postgresStore.markTestRunCoverageFailed("run-1", 1000L, "at startup: java.io.IOException: refused");
 
@@ -186,7 +186,7 @@ class PostgresSchemaMigrationTest {
     void existingPostgresSchemaMissingTheLibraryLineColumnsGetsThemAdded() throws Exception {
         // given a schema created by one store, then stripped back to the pre-line library tables
         DataStore creator = DataStoreFactory.fromConfig(null, POSTGRES_URL, POSTGRES_USER, POSTGRES_PASSWORD,
-                null, BRANCH, null);
+                null, BRANCH, null, true);
         creator.getTiaData();
         creator.close();
         executeInBranchSchema(
@@ -197,7 +197,7 @@ class PostgresSchemaMigrationTest {
         // when a later store makes first contact and records a library following a line and a
         // publish on that line
         postgresStore = DataStoreFactory.fromConfig(null, POSTGRES_URL, POSTGRES_USER, POSTGRES_PASSWORD,
-                null, BRANCH, null);
+                null, BRANCH, null, true);
         postgresStore.getTiaData();
         TrackedLibrary library = new TrackedLibrary("com.example:lib", "/projects/lib", null);
         library.setFollowedLine("main");
@@ -222,7 +222,7 @@ class PostgresSchemaMigrationTest {
     void existingPostgresSchemaMissingTheReleaseLineColumnsGetsThemAdded() throws Exception {
         // given
         DataStore creator = DataStoreFactory.fromConfig(null, POSTGRES_URL, POSTGRES_USER, POSTGRES_PASSWORD,
-                null, BRANCH, null);
+                null, BRANCH, null, true);
         creator.getTiaData();
         creator.persistTrackedLibrary(new TrackedLibrary("com.example:lib", "/projects/lib", null));
         creator.persistLibraryPublish(new LibraryPublish("com.example:lib", "1.0", "H1", "c1", 1L),
@@ -235,7 +235,7 @@ class PostgresSchemaMigrationTest {
 
         // when
         postgresStore = DataStoreFactory.fromConfig(null, POSTGRES_URL, POSTGRES_USER, POSTGRES_PASSWORD,
-                null, BRANCH, null);
+                null, BRANCH, null, true);
         postgresStore.getTiaData();
         LibraryPublish publish = new LibraryPublish("com.example:lib", "1.1", "H2", "c2", 2L);
         publish.setStampBaselineCommit("c1");
@@ -256,7 +256,7 @@ class PostgresSchemaMigrationTest {
         // given a schema created by one store, then narrowed back to the old failed-suite and
         // library source-dirs widths
         DataStore creator = DataStoreFactory.fromConfig(null, POSTGRES_URL, POSTGRES_USER, POSTGRES_PASSWORD,
-                null, BRANCH, null);
+                null, BRANCH, null, true);
         creator.getTiaData();
         creator.close();
         executeInBranchSchema(
@@ -278,7 +278,7 @@ class PostgresSchemaMigrationTest {
         // when a later store makes first contact and records a library with many source dirs and
         // a failed suite with a long nested-class name
         postgresStore = DataStoreFactory.fromConfig(null, POSTGRES_URL, POSTGRES_USER, POSTGRES_PASSWORD,
-                null, BRANCH, null);
+                null, BRANCH, null, true);
         postgresStore.getTiaData();
         postgresStore.persistTrackedLibrary(new TrackedLibrary("com.example:lib", "/builds/widgets",
                 sourceDirs.toString()));
@@ -299,7 +299,7 @@ class PostgresSchemaMigrationTest {
         // given a schema created by one store, then narrowed back to the old 1024-character
         // trigger_name on both trigger tables
         DataStore creator = DataStoreFactory.fromConfig(null, POSTGRES_URL, POSTGRES_USER, POSTGRES_PASSWORD,
-                null, BRANCH, null);
+                null, BRANCH, null, true);
         creator.getTiaData();
         creator.close();
         executeInBranchSchema(
@@ -318,7 +318,7 @@ class PostgresSchemaMigrationTest {
         // when a later store makes first contact and writes a trigger with a name over 1024
         // characters to both tables
         postgresStore = DataStoreFactory.fromConfig(null, POSTGRES_URL, POSTGRES_USER, POSTGRES_PASSWORD,
-                null, BRANCH, null);
+                null, BRANCH, null, true);
         postgresStore.getTiaData();
         postgresStore.persistDistributedRunSelectionDetails("run-1", details);
         postgresStore.persistTestRunHistoryEntry(entry);

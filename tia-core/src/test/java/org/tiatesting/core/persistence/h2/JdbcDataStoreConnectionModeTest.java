@@ -68,7 +68,7 @@ class JdbcDataStoreConnectionModeTest {
         H2ConnectionSettings settings = H2ConnectionSettings.server(
                 "jdbc:h2:tcp://127.0.0.1:1/tiadb", "tia", "secret");
         JdbcDataStore dataStore = new JdbcDataStore(new H2Dialect(), new H2ConnectionProvider(settings),
-                BranchSchema.schemaName("main", null));
+                BranchSchema.schemaName("main", null), true);
 
         // when / then
         assertDoesNotThrow(dataStore::close);
@@ -83,7 +83,7 @@ class JdbcDataStoreConnectionModeTest {
         try {
             JdbcDataStore dataStore = new JdbcDataStore(new H2Dialect(),
                     new H2ConnectionProvider(H2ConnectionSettings.embedded(tempDir.getAbsolutePath())),
-                    BranchSchema.schemaName("test", null));
+                    BranchSchema.schemaName("test", null), true);
             dataStore.getTiaData(); // force schema creation / open the DB
 
             // when / then

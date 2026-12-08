@@ -73,7 +73,7 @@ class TestRunnerServiceClosesDataStoreTest {
         // given - a datastore whose suite mapping write fails mid-persist
         JdbcDataStore dataStore = new JdbcDataStore(new H2Dialect(),
                 new H2ConnectionProvider(H2ConnectionSettings.embedded(tempDir.getAbsolutePath())),
-                BranchSchema.schemaName("test", null)) {
+                BranchSchema.schemaName("test", null), true) {
             @Override
             public void persistTestSuites(final Map<String, TestSuiteTracker> testSuites) {
                 throw new IllegalStateException("simulated failure");
@@ -171,7 +171,7 @@ class TestRunnerServiceClosesDataStoreTest {
     private JdbcDataStore newDataStore() {
         JdbcDataStore dataStore = new JdbcDataStore(new H2Dialect(),
                 new H2ConnectionProvider(H2ConnectionSettings.embedded(tempDir.getAbsolutePath())),
-                BranchSchema.schemaName("test", null));
+                BranchSchema.schemaName("test", null), true);
         dataStore.getTiaData();
         return dataStore;
     }

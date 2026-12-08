@@ -34,6 +34,7 @@ public class PostgresConnectionProvider extends JdbcConnectionProvider {
 
     private final String user;
     private final String password;
+    private final boolean createsDatabase;
 
     /**
      * Construct a Postgres connection provider for a fixed JDBC URL and credentials. The
@@ -45,11 +46,16 @@ public class PostgresConnectionProvider extends JdbcConnectionProvider {
      * @param jdbcUrl  the target Postgres JDBC URL to connect to
      * @param user     the database username
      * @param password the database password
+     * @param createsDatabase whether a missing database is created. False for a run that doesn't
+     *                        update the mapping, whose DB user may not be allowed to: a missing
+     *                        database is then an actionable error naming the build that creates it
      */
-    public PostgresConnectionProvider(final String jdbcUrl, final String user, final String password) {
+    public PostgresConnectionProvider(final String jdbcUrl, final String user, final String password,
+                                      final boolean createsDatabase) {
         super(DATASTORE_NAME, jdbcUrl, user, password);
         this.user = user;
         this.password = password;
+        this.createsDatabase = createsDatabase;
     }
 
     /**
@@ -57,7 +63,8 @@ public class PostgresConnectionProvider extends JdbcConnectionProvider {
      * path is a plain {@link JdbcConnectionProvider#get()}; only a {@code 3D000} (database does not
      * exist) failure triggers the create-then-retry. Every other connection failure propagates
      * unchanged. This brings Postgres to parity with H2, which already auto-creates its database on
-     * first use. See the pluggable-datastore WIKI chapter.
+     * first use. See the pluggable-datastore WIKI chapter. A provider that doesn't create the
+     * database instead throws a {@link TiaPersistenceException} saying to run a mapping build first.
      *
      * @return an open connection to the (now-existing) target database
      * @throws SQLException if the connection or the database creation fails for a reason other than
@@ -71,6 +78,9 @@ public class PostgresConnectionProvider extends JdbcConnectionProvider {
         } catch (SQLException e) {
             if (!SQLSTATE_DB_MISSING.equals(e.getSQLState())) {
                 throw e;
+            }
+            if (!createsDatabase) {
+                throw new TiaPersistenceException(missingDatabaseMessage(jdbcUrl(), e.getMessage()), e);
             }
             createDatabaseViaMaintenance(e);
             return super.get();
@@ -165,6 +175,22 @@ public class PostgresConnectionProvider extends JdbcConnectionProvider {
         return "Tia datastore database \"" + databaseName + "\" does not exist and the configured role "
                 + "lacks CREATEDB to create it. Create the database first, or grant CREATEDB to the role. "
                 + "Original driver error: " + driverMessage;
+    }
+
+    /**
+     * Build the actionable message shown when the target database does not exist and this provider
+     * doesn't create it, because the run doesn't update the mapping. The driver's own message is
+     * embedded inline, as in {@link #createDbPrivilegeErrorMessage(String, String)}.
+     *
+     * @param jdbcUrl       the target Postgres JDBC URL
+     * @param driverMessage the JDBC driver's original error message
+     * @return the actionable, user-facing error message
+     */
+    static String missingDatabaseMessage(final String jdbcUrl, final String driverMessage) {
+        return "The Tia database at " + jdbcUrl + " does not exist. A run that doesn't update the "
+                + "mapping (tiaUpdateDBMapping=false, Gradle: updateDBMapping = false) doesn't create "
+                + "it. Run Tia with tiaUpdateDBMapping=true first (normally the CI build) to create "
+                + "the DB and build the mapping. Original driver error: " + driverMessage;
     }
 
     /**

@@ -43,7 +43,7 @@ class DistributedRunGroupFiguresTest {
     @BeforeEach
     void setUp() {
         store = new JdbcDataStore(new H2Dialect(), new H2ConnectionProvider(
-                H2ConnectionSettings.embedded(tempDir.getAbsolutePath())), BranchSchema.schemaName("main", null));
+                H2ConnectionSettings.embedded(tempDir.getAbsolutePath())), BranchSchema.schemaName("main", null), true);
         store.getTiaData();
         DistributedRun run = DistributedRun.open("run-1", "main", "c1", 1, 1, null, 1000L, 1234L,
                 SelectionMode.SELECTIVE, null, true);

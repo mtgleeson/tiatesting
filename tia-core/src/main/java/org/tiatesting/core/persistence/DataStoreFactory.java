@@ -61,6 +61,10 @@ public final class DataStoreFactory {
      * @param schemaSuffix   the caller-declared schema suffix, or null for none. Isolates one
      *                       datastore per test task where several share a database; null gives the
      *                       schema Tia has always used for the branch
+     * @param managesSchema  whether the datastore may create the database, schema and tables and run
+     *                       the TEMPORARY migrations - the run's {@code updateDBMapping}. False makes
+     *                       a missing or out-of-date Tia DB an actionable error, so a run that doesn't
+     *                       update the mapping can use a DB user with no DDL rights
      * @return the constructed {@link DataStore} for the resolved dialect
      * @throws IllegalArgumentException if the dialect cannot be resolved (see
      *         {@link SqlDialectRegistry#forUrl(String, String)})
@@ -69,13 +73,14 @@ public final class DataStoreFactory {
      */
     public static DataStore fromConfig(final String dbFilePath, final String dbUrl, final String user,
                                        final String password, final String dialectOverride,
-                                       final String branch, final String schemaSuffix) {
+                                       final String branch, final String schemaSuffix,
+                                       final boolean managesSchema) {
         return fromConfig(dbFilePath, dbUrl, user, password, dialectOverride, branch, schemaSuffix,
-                true, System::getenv);
+                managesSchema, true, System::getenv);
     }
 
     /**
-     * Test seam for {@link #fromConfig(String, String, String, String, String, String, String)}:
+     * Test seam for {@link #fromConfig(String, String, String, String, String, String, String, boolean)}:
      * takes the environment lookup as a parameter so the
      * {@value CredentialResolver#ENV_DB_USER} / {@value CredentialResolver#ENV_DB_PASSWORD}
      * fallback can be exercised for each dialect without mutating the real process environment.
@@ -88,6 +93,8 @@ public final class DataStoreFactory {
      * @param dialectOverride an explicit dialect id, or {@code null}/blank to infer it from {@code dbUrl}
      * @param branch         VCS branch name, the base of the schema name
      * @param schemaSuffix   the caller-declared schema suffix, or null for none
+     * @param managesSchema  whether the datastore may create the database, schema and tables and run
+     *                       the TEMPORARY migrations
      * @param compactOnClose whether an embedded H2 database compacts its file when it closes; see
      *                       {@link H2ConnectionSettings#withoutCloseCompaction()}. Other datastores
      *                       ignore it
@@ -97,11 +104,12 @@ public final class DataStoreFactory {
     static DataStore fromConfig(final String dbFilePath, final String dbUrl, final String user,
                                 final String password, final String dialectOverride,
                                 final String branch, final String schemaSuffix,
-                                final boolean compactOnClose, final Function<String, String> env) {
+                                final boolean managesSchema, final boolean compactOnClose,
+                                final Function<String, String> env) {
         ResolvedConnection resolved = resolveConnection(dbFilePath, dbUrl, user, password, dialectOverride,
-                compactOnClose, env);
+                managesSchema, compactOnClose, env);
         return new JdbcDataStore(resolved.dialect, resolved.provider,
-                BranchSchema.schemaName(branch, schemaSuffix));
+                BranchSchema.schemaName(branch, schemaSuffix), managesSchema);
     }
 
     /**
@@ -122,7 +130,7 @@ public final class DataStoreFactory {
                                                           final String dialectOverride,
                                                           final String groupArtifact) {
         ResolvedConnection resolved = resolveConnection(dbFilePath, dbUrl, user, password, dialectOverride,
-                true, System::getenv);
+                true, true, System::getenv);
         try {
             return ConsumerSchemaDiscovery.findSchemasTracking(resolved.dialect, resolved.provider, groupArtifact);
         } finally {
@@ -133,7 +141,9 @@ public final class DataStoreFactory {
     /**
      * Build a {@link DataStore} on an explicitly named schema, for a caller that discovered the
      * schema rather than deriving it. A discovered name cannot be turned back into a branch:
-     * {@link BranchSchema#schemaName(String, String)} sanitises and clamps.
+     * {@link BranchSchema#schemaName(String, String)} sanitises and clamps. The caller is a library
+     * publish stamp, which writes the consumer's mapping-side library tables, so the datastore
+     * manages its schema like any mapping-owning build.
      *
      * @param dbFilePath embedded-mode database directory
      * @param dbUrl server-mode JDBC URL, or null/blank for embedded mode
@@ -147,8 +157,8 @@ public final class DataStoreFactory {
                                       final String password, final String dialectOverride,
                                       final String schemaName) {
         ResolvedConnection resolved = resolveConnection(dbFilePath, dbUrl, user, password, dialectOverride,
-                true, System::getenv);
-        return new JdbcDataStore(resolved.dialect, resolved.provider, schemaName);
+                true, true, System::getenv);
+        return new JdbcDataStore(resolved.dialect, resolved.provider, schemaName, true);
     }
 
     /**
@@ -161,6 +171,8 @@ public final class DataStoreFactory {
      * @param user           the configured database username, or {@code null}/blank to fall back
      * @param password       the configured database password, or {@code null} to fall back
      * @param dialectOverride an explicit dialect id, or {@code null}/blank to infer it from {@code dbUrl}
+     * @param createsDatabase whether a missing Postgres database is created; false makes it an
+     *                        actionable error naming the mapping build that creates it
      * @param compactOnClose whether an embedded H2 database compacts its file when it closes
      * @param env            lookup from environment variable name to value
      * @return the resolved dialect and its connection provider
@@ -168,6 +180,7 @@ public final class DataStoreFactory {
     private static ResolvedConnection resolveConnection(final String dbFilePath, final String dbUrl,
                                                         final String user, final String password,
                                                         final String dialectOverride,
+                                                        final boolean createsDatabase,
                                                         final boolean compactOnClose,
                                                         final Function<String, String> env) {
         SqlDialect dialect = SqlDialectRegistry.forUrl(dbUrl, dialectOverride);
@@ -190,7 +203,7 @@ public final class DataStoreFactory {
 
         requireDriverPresent(dialect.id());
         ConnectionProvider connectionProvider = "postgres".equals(dialect.id())
-                ? new PostgresConnectionProvider(dbUrl, resolvedUser, resolvedPassword)
+                ? new PostgresConnectionProvider(dbUrl, resolvedUser, resolvedPassword, createsDatabase)
                 : new JdbcConnectionProvider(dialect.id(), dbUrl, resolvedUser, resolvedPassword);
         return new ResolvedConnection(dialect, connectionProvider);
     }
@@ -297,7 +310,9 @@ public final class DataStoreFactory {
      * @param branch the VCS branch name, used to derive the per-branch schema selected on each
      *               connection
      * @param updatesMapping whether this JVM's run updates the mapping; false switches off
-     *                       close-time compaction for an embedded H2 database
+     *                       close-time compaction for an embedded H2 database, and stops the
+     *                       datastore creating or migrating the Tia DB (see
+     *                       {@link #fromConfig(String, String, String, String, String, String, String, boolean)})
      * @return the constructed {@link DataStore} for the resolved dialect
      * @throws IllegalArgumentException if the dialect cannot be resolved (see
      *         {@link SqlDialectRegistry#forUrl(String, String)})
@@ -320,6 +335,7 @@ public final class DataStoreFactory {
                 System.getProperty(PROP_DB_DIALECT),
                 branch,
                 System.getProperty(PROP_DB_SCHEMA_SUFFIX),
+                updatesMapping,
                 updatesMapping,
                 System::getenv);
     }

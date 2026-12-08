@@ -735,7 +735,10 @@ public abstract class AbstractTiaMojo extends AbstractMojo {
     }
 
     /**
-     * Construct the datastore for a branch and an explicit schema suffix.
+     * Construct the datastore for a branch and an explicit schema suffix. The datastore creates and
+     * migrates the Tia DB only when {@code tiaUpdateDBMapping} is on, so a build that doesn't update
+     * the mapping can run as a DB user with no DDL rights. See the "Read-only DB user for local
+     * runs" chapter in {@code WIKI.md}.
      *
      * @param branch the VCS branch, the base of the schema name
      * @param schemaSuffix the schema suffix, or null for the unsuffixed {@code tia_<branch>} schema
@@ -745,7 +748,8 @@ public abstract class AbstractTiaMojo extends AbstractMojo {
     protected DataStore buildDataStore(final String branch, final String schemaSuffix)
             throws MojoExecutionException {
         return DataStoreFactory.fromConfig(getTiaDBFilePath(), getTiaDBUrl(),
-                resolveDbUser(), resolveDbPassword(), getTiaDBDialect(), branch, schemaSuffix);
+                resolveDbUser(), resolveDbPassword(), getTiaDBDialect(), branch, schemaSuffix,
+                isTiaUpdateDBMapping());
     }
 
     public String getTiaSourceFilesDirs() {

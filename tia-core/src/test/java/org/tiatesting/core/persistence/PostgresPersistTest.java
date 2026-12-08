@@ -105,7 +105,7 @@ class PostgresPersistTest {
         assumePg();
         cleanPostgres();
         postgresStore = DataStoreFactory.fromConfig(null, POSTGRES_URL, POSTGRES_USER, POSTGRES_PASSWORD,
-                null, BRANCH, null);
+                null, BRANCH, null, true);
         postgresStore.getTiaData();
         postgresStore.persistTestSuitesFailed(Collections.emptySet(),
                 new HashSet<>(Arrays.asList("SuiteFoo", "SuiteBar")));
@@ -130,7 +130,7 @@ class PostgresPersistTest {
         assumePg();
         cleanPostgres();
         postgresStore = DataStoreFactory.fromConfig(null, POSTGRES_URL, POSTGRES_USER, POSTGRES_PASSWORD,
-                null, BRANCH, null);
+                null, BRANCH, null, true);
         postgresStore.getTiaData();
         postgresStore.persistTestSuites(buildSuites());
 
@@ -191,7 +191,7 @@ class PostgresPersistTest {
         assumePg();
         cleanPostgres();
         postgresStore = DataStoreFactory.fromConfig(null, POSTGRES_URL, POSTGRES_USER, POSTGRES_PASSWORD,
-                null, BRANCH, null);
+                null, BRANCH, null, true);
         postgresStore.getTiaData(); // bootstrap the core schema on first contact
 
         // when a tracked library is persisted twice with a changed field, to hit the tia_library

@@ -47,9 +47,13 @@ public class JdbcDataStore implements DataStore {
     private final SqlDialect dialect;
     private final ConnectionProvider connectionProvider;
     private final String schema;
-    // Memoizes the per-branch schema's CREATE SCHEMA IF NOT EXISTS: once this instance has
-    // created it, later connections only need the (cheap) SET SCHEMA / search_path selection.
+    // Memoizes the per-branch schema's CREATE SCHEMA IF NOT EXISTS (or, when this instance doesn't
+    // manage the schema, its existence check): once known to exist, later connections only need the
+    // (cheap) SET SCHEMA / search_path selection.
     private boolean branchSchemaCreated;
+    // False for a run that doesn't update the mapping: it never creates the schema or its tables,
+    // and never migrates them, so it can run as a DB user with no DDL rights.
+    private final boolean managesSchema;
     private final SchemaManager schemaManager;
     private final TestRunHistoryRepository testRunHistoryRepository;
     private final TestRunContributionRepository testRunContributionRepository;
@@ -73,12 +77,21 @@ public class JdbcDataStore implements DataStore {
      * @param connectionProvider the connection provider that opens and closes connections
      * @param schema the per-branch schema to create (if needed) and select on every connection;
      *               {@code null}/blank leaves the connection's default schema untouched
+     * @param managesSchema whether this datastore may create the schema and its tables and run the
+     *                      TEMPORARY migrations. True for a run that updates the mapping. False for
+     *                      one that doesn't: it then requires the schema and an up-to-date Tia DB
+     *                      to exist already and throws an actionable error otherwise, so it can run
+     *                      as a DB user with no DDL rights. See the "Read-only DB user for local
+     *                      runs" chapter in {@code WIKI.md}
      */
-    public JdbcDataStore(SqlDialect dialect, ConnectionProvider connectionProvider, String schema){
+    public JdbcDataStore(SqlDialect dialect, ConnectionProvider connectionProvider, String schema,
+                         boolean managesSchema){
         this.dialect = dialect;
         this.connectionProvider = connectionProvider;
         this.schema = schema;
-        this.schemaManager = new SchemaManager(dialect, this::getConnection, connectionProvider.jdbcUrl());
+        this.managesSchema = managesSchema;
+        this.schemaManager = new SchemaManager(dialect, this::getConnection, connectionProvider.jdbcUrl(),
+                managesSchema);
         this.testRunHistoryRepository = new TestRunHistoryRepository(dialect, this::getConnection, schemaManager);
         this.testRunContributionRepository = new TestRunContributionRepository(dialect, this::getConnection, schemaManager);
         this.libraryRepository = new LibraryRepository(dialect, this::getConnection, schemaManager);
@@ -743,7 +756,12 @@ public class JdbcDataStore implements DataStore {
      * Acquire a connection via the injected {@link ConnectionProvider}, then pin it to this
      * instance's per-branch {@link #schema}. The provider owns the vendor-specific acquisition
      * (URL, credentials, and the server-mode retry). On the first call, if a schema is configured,
-     * it is created (idempotently) before being selected - creation is memoised via
+     * it is created (idempotently) before being selected - or, when this datastore doesn't manage
+     * the schema, checked to exist, failing with an actionable error if it doesn't. That datastore
+     * never issues the CREATE: Postgres checks the database's CREATE privilege before it checks
+     * whether the schema of a {@code CREATE SCHEMA IF NOT EXISTS} exists, so a user without the
+     * privilege would fail even when the schema is there. The check is needed because Postgres's
+     * {@code search_path} silently accepts a missing schema. Either is memoised via
      * {@link #branchSchemaCreated} since later connections only need re-selecting, but every
      * connection (including the first) has the schema selected so unqualified statements resolve
      * against it rather than the vendor's default schema. Any {@link SQLException} - from the
@@ -755,7 +773,8 @@ public class JdbcDataStore implements DataStore {
      *
      * @return an open connection to the configured database, with the per-branch schema selected
      * @throws TiaPersistenceException wrapping any {@link SQLException} raised while acquiring the
-     *         connection or creating/selecting the schema
+     *         connection or creating/selecting the schema, or if this datastore doesn't manage the
+     *         schema and it doesn't exist
      */
     Connection getConnection(){
         Connection connection;
@@ -770,20 +789,49 @@ public class JdbcDataStore implements DataStore {
                 // H2 requires the schema to exist before SET SCHEMA, so create-before-select
                 // ordering is mandatory; skip the CREATE round trip once it is known to exist.
                 if (!branchSchemaCreated) {
-                    statement.execute(dialect.createSchemaIfNotExistsSql(schema));
+                    if (managesSchema) {
+                        statement.execute(dialect.createSchemaIfNotExistsSql(schema));
+                    } else if (!schemaExists(connection, schema)) {
+                        throw new TiaPersistenceException(SchemaManager.missingDbMessage(schema,
+                                connectionProvider.jdbcUrl()));
+                    }
                     branchSchemaCreated = true;
                 }
                 statement.execute(dialect.selectSchemaSql(schema));
-            } catch (SQLException e) {
+            } catch (SQLException | TiaPersistenceException e) {
                 try {
                     connection.close();
                 } catch (SQLException closeEx) {
                     // Swallow: the original schema-setup failure is the one worth reporting.
                 }
-                throw new TiaPersistenceException(e);
+                throw e instanceof TiaPersistenceException
+                        ? (TiaPersistenceException) e
+                        : new TiaPersistenceException(e);
             }
         }
         return connection;
+    }
+
+    /**
+     * Report whether a schema exists, by exact name. Read through the JDBC metadata rather than a
+     * vendor catalog query, so it works on every dialect; the name is compared exactly because the
+     * metadata lookup takes a LIKE pattern, in which the {@code _} of {@code tia_<branch>} is a
+     * wildcard.
+     *
+     * @param connection the open connection to read the metadata on
+     * @param schemaName the schema name exactly as created (it is always quoted in DDL)
+     * @return true if the schema exists
+     * @throws SQLException if the metadata read fails
+     */
+    private static boolean schemaExists(Connection connection, String schemaName) throws SQLException {
+        try (ResultSet schemas = connection.getMetaData().getSchemas(null, schemaName)) {
+            while (schemas.next()) {
+                if (schemaName.equals(schemas.getString("TABLE_SCHEM"))) {
+                    return true;
+                }
+            }
+        }
+        return false;
     }
 
     /**

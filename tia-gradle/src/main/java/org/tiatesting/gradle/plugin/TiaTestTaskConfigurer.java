@@ -660,7 +660,7 @@ LOGGER.warn("Tia plugin task ext: enabled: " + enabled + ", update mapping (and 
         TestSelectorResult result;
         // try-with-resources: an embedded H2 database must be released before the fork opens it.
         try (DataStore dataStore = plugin.buildDataStore(workspaceIdentity.getBranch(),
-                tiaTaskExtension.getSchemaSuffix())) {
+                tiaTaskExtension.getSchemaSuffix(), updateDBMapping)) {
             result = new TestSelector(dataStore,
                     ProjectDirs.resolve(project.getProjectDir(), tiaTaskExtension.getProjectDir()))
                     .selectTestsToIgnore(workspaceIdentity.openVCSReader(),
@@ -882,7 +882,7 @@ LOGGER.warn("Tia plugin task ext: enabled: " + enabled + ", update mapping (and 
         // The task's own schema suffix: the plan and tia-dist-complete address the suffixed schema
         // of the project's one distributed test task, so the claim must too.
         try (DataStore dataStore = plugin.buildDataStore(workspaceIdentity.getBranch(),
-                tiaTaskExtension.getSchemaSuffix())) {
+                tiaTaskExtension.getSchemaSuffix(), Boolean.TRUE.equals(tiaTaskExtension.getUpdateDBMapping()))) {
             ClaimOutcome outcome = new DistributedRunCoordinator(dataStore, config)
                     .claim(workspaceIdentity.getCommitValue(), System.currentTimeMillis());
             groupNumber = outcome.isClaimed() ? Integer.valueOf(outcome.getGroup().getGroupNumber()) : null;

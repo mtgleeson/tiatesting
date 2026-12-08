@@ -106,8 +106,19 @@ class TiaDistCompleteTaskTest {
             throw new UnsupportedOperationException("tia-dist-complete must not reach the VCS");
         }
 
+        /**
+         * Build the datastore over this test's temp directory, or one of the failing stand-ins the
+         * test's flags ask for.
+         *
+         * @param branch the VCS branch name whose schema the store selects
+         * @param schemaSuffix the schema suffix; ignored, the test uses the unsuffixed schema
+         * @param managesSchema whether the run updates the mapping; ignored, the store always
+         *                      manages its schema as the test's own setup creates the DB
+         * @return an embedded datastore the caller owns and closes
+         */
         @Override
-        public DataStore buildDataStore(final String branch, final String schemaSuffix) {
+        public DataStore buildDataStore(final String branch, final String schemaSuffix,
+                                        final boolean managesSchema) {
             if (throwOnBuildDataStore) {
                 throw new RuntimeException("simulated datastore failure");
             }
@@ -139,7 +150,7 @@ class TiaDistCompleteTaskTest {
         SealFailingDataStore(final File dbDir, final String branch) {
             super(new H2Dialect(),
                     new H2ConnectionProvider(H2ConnectionSettings.embedded(dbDir.getAbsolutePath())),
-                    BranchSchema.schemaName(branch, null));
+                    BranchSchema.schemaName(branch, null), true);
         }
 
         /**
@@ -174,7 +185,7 @@ class TiaDistCompleteTaskTest {
         CloseFailingDataStore(final File dbDir, final String branch) {
             super(new H2Dialect(),
                     new H2ConnectionProvider(H2ConnectionSettings.embedded(dbDir.getAbsolutePath())),
-                    BranchSchema.schemaName(branch, null));
+                    BranchSchema.schemaName(branch, null), true);
         }
 
         /**
@@ -191,7 +202,7 @@ class TiaDistCompleteTaskTest {
     private static JdbcDataStore openStore(final File dbDir, final String branch) {
         return new JdbcDataStore(new H2Dialect(),
                 new H2ConnectionProvider(H2ConnectionSettings.embedded(dbDir.getAbsolutePath())),
-                BranchSchema.schemaName(branch, null));
+                BranchSchema.schemaName(branch, null), true);
     }
 
     private static File newDbDir(final File tempDir) {

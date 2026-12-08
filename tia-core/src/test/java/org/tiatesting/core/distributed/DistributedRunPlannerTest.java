@@ -78,7 +78,7 @@ class DistributedRunPlannerTest {
         tempDir.delete();
         tempDir.mkdirs();
         connectionProvider = new H2ConnectionProvider(H2ConnectionSettings.embedded(tempDir.getAbsolutePath()));
-        dataStore = new JdbcDataStore(new H2Dialect(), connectionProvider, BranchSchema.schemaName("test", null));
+        dataStore = new JdbcDataStore(new H2Dialect(), connectionProvider, BranchSchema.schemaName("test", null), true);
         dataStore.getTiaData();
     }
 

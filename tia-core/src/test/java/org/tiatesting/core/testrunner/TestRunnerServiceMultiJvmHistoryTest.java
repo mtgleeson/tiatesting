@@ -73,7 +73,7 @@ class TestRunnerServiceMultiJvmHistoryTest {
      */
     private JdbcDataStore openStore() {
         return new JdbcDataStore(new H2Dialect(), new H2ConnectionProvider(
-                H2ConnectionSettings.embedded(dbDir.getAbsolutePath())), BranchSchema.schemaName("main", null));
+                H2ConnectionSettings.embedded(dbDir.getAbsolutePath())), BranchSchema.schemaName("main", null), true);
     }
 
     private static Set<String> names(String... names) {

@@ -81,7 +81,7 @@ class PostgresTestRunContributionTest {
         assumePg();
         dropBranchSchema();
         postgresStore = DataStoreFactory.fromConfig(null, POSTGRES_URL, POSTGRES_USER, POSTGRES_PASSWORD,
-                null, BRANCH, null);
+                null, BRANCH, null, true);
         postgresStore.getTiaData();
     }
 
@@ -169,7 +169,7 @@ class PostgresTestRunContributionTest {
             final String jvmId = "jvm-" + i;
             futures.add(pool.submit(() -> {
                 try (DataStore store = DataStoreFactory.fromConfig(null, POSTGRES_URL, POSTGRES_USER,
-                        POSTGRES_PASSWORD, null, BRANCH, null)) {
+                        POSTGRES_PASSWORD, null, BRANCH, null, true)) {
                     start.await();
                     store.persistTestRunContribution("run-1", 1000L,
                             Collections.singletonList(contribution(jvmId, 1)), summingHistory());

@@ -35,7 +35,7 @@ final class H2RepositoryFixture implements AutoCloseable {
                 throw new TiaPersistenceException(e);
             }
         };
-        schemaManager = new SchemaManager(dialect, connections, provider.jdbcUrl());
+        schemaManager = new SchemaManager(dialect, connections, provider.jdbcUrl(), true);
     }
 
     /**

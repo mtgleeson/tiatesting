@@ -109,7 +109,7 @@ public final class ProfileHtmlReport {
                 ? H2ConnectionSettings.embedded(args.outDb)
                 : H2ConnectionSettings.server(args.url, args.user, args.password);
         JdbcDataStore dataStore = new JdbcDataStore(new H2Dialect(), new H2ConnectionProvider(settings),
-                BranchSchema.schemaName(args.branch, null));
+                BranchSchema.schemaName(args.branch, null), true);
 
         // Phase A - the legacy bulk mapping load the tia-html-report task runs before rendering.
         long tLoadStart = System.nanoTime();

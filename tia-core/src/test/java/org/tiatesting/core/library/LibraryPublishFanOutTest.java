@@ -176,7 +176,7 @@ class LibraryPublishFanOutTest {
      * @param baseline the library's mapping baseline commit in that schema
      */
     private static void trackIn(String db, String branch, String followedLine, String baseline) {
-        try (DataStore dataStore = DataStoreFactory.fromConfig(db, null, null, null, null, branch, null)) {
+        try (DataStore dataStore = DataStoreFactory.fromConfig(db, null, null, null, null, branch, null, true)) {
             TrackedLibrary library = new TrackedLibrary(LIB, "/projects/lib", "/projects/lib/src/main/java");
             library.setMappingBaselineCommit(baseline);
             library.setFollowedLine(followedLine);

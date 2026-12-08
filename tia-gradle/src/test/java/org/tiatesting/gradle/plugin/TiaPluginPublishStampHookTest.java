@@ -92,7 +92,7 @@ class TiaPluginPublishStampHookTest {
         ext.setUpdateDBMapping(true);
         ext.setDbFilePath(dbDir.getAbsolutePath());
 
-        try (JdbcDataStore seed = new JdbcDataStore(new H2Dialect(), new H2ConnectionProvider(H2ConnectionSettings.embedded(dbDir.getAbsolutePath())), BranchSchema.schemaName("main", null))) {
+        try (JdbcDataStore seed = new JdbcDataStore(new H2Dialect(), new H2ConnectionProvider(H2ConnectionSettings.embedded(dbDir.getAbsolutePath())), BranchSchema.schemaName("main", null), true)) {
             seed.getTiaData();
             seed.persistTrackedLibrary(new TrackedLibrary("com.example:mylib", projectDir.getAbsolutePath(), null));
         }
@@ -102,7 +102,7 @@ class TiaPluginPublishStampHookTest {
         publishLocal.getActions().forEach(action -> action.execute(publishLocal));
 
         // then the publish is recorded in the library's ledger
-        try (JdbcDataStore verify = new JdbcDataStore(new H2Dialect(), new H2ConnectionProvider(H2ConnectionSettings.embedded(dbDir.getAbsolutePath())), BranchSchema.schemaName("main", null))) {
+        try (JdbcDataStore verify = new JdbcDataStore(new H2Dialect(), new H2ConnectionProvider(H2ConnectionSettings.embedded(dbDir.getAbsolutePath())), BranchSchema.schemaName("main", null), true)) {
             assertEquals(1, verify.readLibraryPublishes("com.example:mylib").size());
             assertEquals("1.0.0-SNAPSHOT",
                     verify.readLibraryPublishes("com.example:mylib").get(0).getPublishedVersion());
@@ -146,7 +146,7 @@ class TiaPluginPublishStampHookTest {
         // given - a database whose only schema tracks a different library
         Project project = libraryProject(projectDir, dbDir, TestPlugin.class, "3.0.0");
         try (DataStore other = DataStoreFactory.fromConfig(dbDir.getAbsolutePath(), null, null, null, null,
-                "mainline", null)) {
+                "mainline", null, true)) {
             other.persistTrackedLibrary(new TrackedLibrary("com.example:other", "/projects/other", null));
         }
 
@@ -220,7 +220,7 @@ class TiaPluginPublishStampHookTest {
     private static String seedTrackedLibrary(final File dbDir, final File projectDir, final String branch,
                                              final String schemaSuffix) {
         try (DataStore seed = DataStoreFactory.fromConfig(dbDir.getAbsolutePath(), null, null, null, null,
-                branch, schemaSuffix)) {
+                branch, schemaSuffix, true)) {
             seed.getTiaData();
             seed.persistTrackedLibrary(
                     new TrackedLibrary("com.example:mylib", projectDir.getAbsolutePath(), null));
@@ -294,7 +294,7 @@ class TiaPluginPublishStampHookTest {
         ext.setUpdateDBMapping(false);
         ext.setDbFilePath(dbDir.getAbsolutePath());
 
-        try (JdbcDataStore seed = new JdbcDataStore(new H2Dialect(), new H2ConnectionProvider(H2ConnectionSettings.embedded(dbDir.getAbsolutePath())), BranchSchema.schemaName("main", null))) {
+        try (JdbcDataStore seed = new JdbcDataStore(new H2Dialect(), new H2ConnectionProvider(H2ConnectionSettings.embedded(dbDir.getAbsolutePath())), BranchSchema.schemaName("main", null), true)) {
             seed.getTiaData();
             seed.persistTrackedLibrary(new TrackedLibrary("com.example:mylib", projectDir.getAbsolutePath(), null));
         }
@@ -304,7 +304,7 @@ class TiaPluginPublishStampHookTest {
         publishLocal.getActions().forEach(action -> action.execute(publishLocal));
 
         // then no ledger row was written
-        try (JdbcDataStore verify = new JdbcDataStore(new H2Dialect(), new H2ConnectionProvider(H2ConnectionSettings.embedded(dbDir.getAbsolutePath())), BranchSchema.schemaName("main", null))) {
+        try (JdbcDataStore verify = new JdbcDataStore(new H2Dialect(), new H2ConnectionProvider(H2ConnectionSettings.embedded(dbDir.getAbsolutePath())), BranchSchema.schemaName("main", null), true)) {
             assertTrue(verify.readLibraryPublishes("com.example:mylib").isEmpty());
         }
     }
@@ -330,7 +330,7 @@ class TiaPluginPublishStampHookTest {
         ext.setStaticTestSelectionRules(Collections.singletonList(
                 gradleRule("sql-run-all", "\\.sql$", "RUN_ALL", null)));
 
-        try (JdbcDataStore seed = new JdbcDataStore(new H2Dialect(), new H2ConnectionProvider(H2ConnectionSettings.embedded(dbDir.getAbsolutePath())), BranchSchema.schemaName("main", null))) {
+        try (JdbcDataStore seed = new JdbcDataStore(new H2Dialect(), new H2ConnectionProvider(H2ConnectionSettings.embedded(dbDir.getAbsolutePath())), BranchSchema.schemaName("main", null), true)) {
             seed.getTiaData();
             seed.persistTrackedLibrary(new TrackedLibrary("com.example:mylib", "/repo/mylib", null));
         }
@@ -343,7 +343,7 @@ class TiaPluginPublishStampHookTest {
         publishLocal.getActions().forEach(action -> action.execute(publishLocal));
 
         // then a forced-selection batch is recorded for the matching rule
-        try (JdbcDataStore verify = new JdbcDataStore(new H2Dialect(), new H2ConnectionProvider(H2ConnectionSettings.embedded(dbDir.getAbsolutePath())), BranchSchema.schemaName("main", null))) {
+        try (JdbcDataStore verify = new JdbcDataStore(new H2Dialect(), new H2ConnectionProvider(H2ConnectionSettings.embedded(dbDir.getAbsolutePath())), BranchSchema.schemaName("main", null), true)) {
             List<PendingLibraryForcedSelection> forced = verify.readPendingLibraryForcedSelections("com.example:mylib");
             assertEquals(1, forced.size());
             assertEquals("sql-run-all", forced.get(0).getRuleName());

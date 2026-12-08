@@ -71,7 +71,7 @@ class TestSelectorNewTestFileFilterTest {
         testClassesDir = Files.createDirectories(tempDir.resolve("test-classes"));
         dataStore = new JdbcDataStore(new H2Dialect(),
                 new H2ConnectionProvider(H2ConnectionSettings.embedded(dbDir.getAbsolutePath())),
-                BranchSchema.schemaName("test", null));
+                BranchSchema.schemaName("test", null), true);
         seedMapping();
     }
 

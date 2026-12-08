@@ -151,7 +151,7 @@ class TiaHistoryDetailsTaskTest {
      * @return an open datastore the caller owns and closes
      */
     private static DataStore buildDataStore(final File projectDir, final String branch) {
-        return DataStoreFactory.fromConfig(projectDir.getAbsolutePath(), null, null, null, null, branch, null);
+        return DataStoreFactory.fromConfig(projectDir.getAbsolutePath(), null, null, null, null, branch, null, true);
     }
 
     /**

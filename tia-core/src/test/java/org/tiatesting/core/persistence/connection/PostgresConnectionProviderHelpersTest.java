@@ -125,12 +125,25 @@ class PostgresConnectionProviderHelpersTest {
     }
 
     @Test
+    void missingDatabaseMessageNamesTheDatabaseTheFixAndTheDriverError() {
+        // given
+        String url = "jdbc:postgresql://localhost:5432/tia";
+        String driverMessage = "FATAL: database \"tia\" does not exist";
+        // when
+        String message = PostgresConnectionProvider.missingDatabaseMessage(url, driverMessage);
+        // then
+        assertTrue(message.contains(url));
+        assertTrue(message.contains("tiaUpdateDBMapping=true"));
+        assertTrue(message.contains(driverMessage));
+    }
+
+    @Test
     void constructorDoesNotEagerlyParseUnsupportedUrlShape() {
         // given a host-less Postgres URL that SqlDialectRegistry routes to Postgres but that has no
         // derivable maintenance target
         String hostlessUrl = "jdbc:postgresql:tiadb";
         // when / then constructing the provider does not throw - derivation is deferred to the
         // auto-create path, which falls back to the generic behaviour for such URLs
-        assertDoesNotThrow(() -> new PostgresConnectionProvider(hostlessUrl, "u", "p"));
+        assertDoesNotThrow(() -> new PostgresConnectionProvider(hostlessUrl, "u", "p", true));
     }
 }

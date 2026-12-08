@@ -35,6 +35,9 @@ class SchemaManager {
     private final SqlDialect dialect;
     private final Supplier<Connection> connections;
     private final String jdbcUrl;
+    // False for a run that does not update the mapping: such a run's DB user may hold no DDL rights,
+    // so a missing DB or a pending migration is refused with an actionable error instead of attempted.
+    private final boolean managesSchema;
     // Memoizes ensureSchema: once the DB is known to exist, later calls on this instance skip
     // the existence-check round trip.
     private boolean schemaEnsured;
@@ -46,12 +49,18 @@ class SchemaManager {
      *                columns, table-existence lookup)
      * @param connections opens a connection with the per-branch schema selected; used to create
      *                    the tables on a database's first contact
-     * @param jdbcUrl the database URL, for logging only
+     * @param jdbcUrl the database URL, for logging and error messages only
+     * @param managesSchema whether this datastore may create the Tia tables and run the TEMPORARY
+     *                      migrations. True for a run that updates the mapping; false for one that
+     *                      doesn't, whose DB user may be granted no DDL rights. See the
+     *                      "Read-only DB user for local runs" chapter in {@code WIKI.md}
      */
-    SchemaManager(SqlDialect dialect, Supplier<Connection> connections, String jdbcUrl) {
+    SchemaManager(SqlDialect dialect, Supplier<Connection> connections, String jdbcUrl,
+                  boolean managesSchema) {
         this.dialect = dialect;
         this.connections = connections;
         this.jdbcUrl = jdbcUrl;
+        this.managesSchema = managesSchema;
     }
 
     /**
@@ -72,10 +81,16 @@ class SchemaManager {
      * #addReleaseLineColumns()} - and the TEMPORARY narrow column widening - see {@link
      * #widenNarrowColumns()}.
      *
+     * <p>A schema manager that doesn't manage the schema (a run that doesn't update the mapping)
+     * creates nothing and migrates nothing: a missing Tia DB or a pending migration throws a
+     * {@link TiaPersistenceException} telling the user to run a mapping build first.
+     *
      * @param connection the connection to check on
      * @return {@code true} if the Tia DB already existed before this call (or an earlier call
      *         on this instance bootstrapped it), {@code false} if it was just created empty
      * @throws SQLException if the existence check fails
+     * @throws TiaPersistenceException if the DB is missing or needs a migration and this schema
+     *         manager doesn't manage the schema
      */
     boolean ensureSchema(Connection connection) throws SQLException {
         if (schemaEnsured) {
@@ -84,35 +99,38 @@ class SchemaManager {
 
         boolean dbExisted = checkTiaDBExists(connection);
         if (!dbExisted) {
+            if (!managesSchema) {
+                throw new TiaPersistenceException(missingDbMessage(connection.getSchema(), jdbcUrl));
+            }
             log.debug("The Tia DB doesn't currently exist at {}", jdbcUrl);
             createTiaDB();
         } else if (!hasGroupSuiteFlagColumns(connection)) {
-            addGroupSuiteFlagColumns();
+            migrate(connection, "add the distributed group suite flag columns", this::addGroupSuiteFlagColumns);
         }
         if (dbExisted && !hasTestSupportCounterColumns(connection)) {
-            addTestSupportCounterColumns();
+            migrate(connection, "add the test-support counter columns", this::addTestSupportCounterColumns);
         }
         if (dbExisted && !checkTableExists(connection, TABLE_TIA_TEST_RUN)) {
-            addTestRunTables();
+            migrate(connection, "add the test run tables", this::addTestRunTables);
         }
         if (dbExisted && hasColumn(connection, TABLE_TIA_DISTRIBUTED_RUN_GROUP, COL_ACTUAL_DURATION_MS)) {
-            dropGroupCounterColumns();
+            migrate(connection, "drop the distributed group counter columns", this::dropGroupCounterColumns);
         }
         if (dbExisted && lacksColumn(connection, TABLE_TIA_DISTRIBUTED_RUN, COL_UPDATES_MAPPING)) {
-            addUpdatesMappingColumn();
+            migrate(connection, "add the distributed run updates-mapping column", this::addUpdatesMappingColumn);
         }
         if (dbExisted && lacksColumn(connection, TABLE_TIA_TEST_RUN, COL_COVERAGE_FAILURE)) {
-            addCoverageFailureColumn();
+            migrate(connection, "add the test run coverage-failure column", this::addCoverageFailureColumn);
         }
         if (dbExisted && lacksColumn(connection, TABLE_TIA_LIBRARY_PUBLISH, COL_SOURCE_LINE)) {
-            addLibraryLineColumns();
+            migrate(connection, "add the library publish line columns", this::addLibraryLineColumns);
         }
         if (dbExisted && (lacksColumn(connection, TABLE_TIA_LIBRARY_PUBLISH, COL_STAMP_BASELINE_COMMIT)
                 || lacksColumn(connection, TABLE_TIA_LIBRARY_PUBLISH, COL_MODULE_ROOT))) {
-            addReleaseLineColumns();
+            migrate(connection, "add the library publish release line columns", this::addReleaseLineColumns);
         }
         if (dbExisted && hasNarrowColumn(connection)) {
-            widenNarrowColumns();
+            migrate(connection, "widen the narrow columns", this::widenNarrowColumns);
         }
 
         schemaEnsured = true;
@@ -606,6 +624,56 @@ class SchemaManager {
             throw new TiaPersistenceException(e);
         }
         log.info("Finished creating the Tia DB");
+    }
+
+    /**
+     * Run one TEMPORARY migration, or refuse it when this schema manager doesn't manage the schema.
+     * A run that doesn't update the mapping may use a DB user with no DDL rights, so instead of
+     * failing on a raw permission error it stops with a message naming the build that can migrate.
+     *
+     * @param connection the connection the migration check ran on, for the schema name
+     * @param description what the migration does, for the error message
+     * @param migration the migration to run
+     * @throws SQLException if reading the connection's schema fails
+     * @throws TiaPersistenceException if this schema manager doesn't manage the schema
+     */
+    private void migrate(Connection connection, String description, Runnable migration) throws SQLException {
+        if (!managesSchema) {
+            throw new TiaPersistenceException(pendingMigrationMessage(connection.getSchema(), jdbcUrl,
+                    description));
+        }
+        migration.run();
+    }
+
+    /**
+     * Build the error shown when a run that doesn't update the mapping finds no Tia DB to read.
+     *
+     * @param schema the schema the run looked in
+     * @param jdbcUrl the database URL
+     * @return the actionable, user-facing error message
+     */
+    static String missingDbMessage(String schema, String jdbcUrl) {
+        return "The Tia DB doesn't exist in schema '" + schema + "' at " + jdbcUrl + ". A run that "
+                + "doesn't update the mapping (tiaUpdateDBMapping=false, Gradle: updateDBMapping = false) "
+                + "doesn't create it. Run Tia with tiaUpdateDBMapping=true first (normally the CI "
+                + "build) to create the DB and build the mapping.";
+    }
+
+    /**
+     * Build the error shown when a run that doesn't update the mapping finds the Tia DB needs a
+     * migration for this version of Tia.
+     *
+     * @param schema the schema that needs migrating
+     * @param jdbcUrl the database URL
+     * @param description what the pending migration does
+     * @return the actionable, user-facing error message
+     */
+    static String pendingMigrationMessage(String schema, String jdbcUrl, String description) {
+        return "The Tia DB in schema '" + schema + "' at " + jdbcUrl + " needs updating for this "
+                + "version of Tia (" + description + "). A run that doesn't update the mapping "
+                + "(tiaUpdateDBMapping=false, Gradle: updateDBMapping = false) doesn't change the DB "
+                + "schema. Run Tia with tiaUpdateDBMapping=true using this version first (normally "
+                + "the CI build).";
     }
 
     /**
