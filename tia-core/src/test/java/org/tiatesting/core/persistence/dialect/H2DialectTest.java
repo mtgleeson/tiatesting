@@ -70,4 +70,22 @@ class H2DialectTest {
         // then
         assertEquals("BLOB", type);
     }
+
+    /**
+     * Verifies H2 copies no grants onto a new schema: it has no per-role access for a restricted
+     * user to need, so the default of the dialect seam applies and no connection is touched.
+     *
+     * @throws Exception never, the default reads nothing
+     */
+    @Test
+    void shouldBuildNoSiblingSchemaGrants() throws Exception {
+        // given
+        H2Dialect dialect = new H2Dialect();
+
+        // when
+        java.util.List<String> grants = dialect.siblingSchemaGrantStatements(null, "tia_main", "tia_");
+
+        // then
+        assertTrue(grants.isEmpty());
+    }
 }

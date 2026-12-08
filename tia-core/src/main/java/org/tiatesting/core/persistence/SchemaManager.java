@@ -8,6 +8,7 @@ import java.sql.Connection;
 import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.sql.Statement;
+import java.util.List;
 import java.util.function.Supplier;
 
 import static org.tiatesting.core.persistence.TiaSchema.*;
@@ -81,6 +82,9 @@ class SchemaManager {
      * #addReleaseLineColumns()} - and the TEMPORARY narrow column widening - see {@link
      * #widenNarrowColumns()}.
      *
+     * <p>A newly created DB is given the grants the existing Tia schemas give other roles - see
+     * {@link #copySiblingSchemaGrants(Connection)}.
+     *
      * <p>A schema manager that doesn't manage the schema (a run that doesn't update the mapping)
      * creates nothing and migrates nothing: a missing Tia DB or a pending migration throws a
      * {@link TiaPersistenceException} telling the user to run a mapping build first.
@@ -104,6 +108,7 @@ class SchemaManager {
             }
             log.debug("The Tia DB doesn't currently exist at {}", jdbcUrl);
             createTiaDB();
+            copySiblingSchemaGrants(connection);
         } else if (!hasGroupSuiteFlagColumns(connection)) {
             migrate(connection, "add the distributed group suite flag columns", this::addGroupSuiteFlagColumns);
         }
@@ -624,6 +629,46 @@ class SchemaManager {
             throw new TiaPersistenceException(e);
         }
         log.info("Finished creating the Tia DB");
+    }
+
+    /**
+     * Give a newly created Tia DB the access other roles have on the existing Tia schemas, so a
+     * restricted user granted access on one branch's schema - one that reads the mapping and writes
+     * only run history - can use a new branch's schema without a DBA. The statements come from
+     * {@link SqlDialect#siblingSchemaGrantStatements}; a vendor with nothing to copy returns none.
+     * See the "Read-only DB user for local runs" chapter in {@code WIKI.md}.
+     *
+     * <p>A failure is logged at WARN and swallowed: this is the mapping build, and its run must not
+     * fail because another user's access couldn't be copied. The WARN says what to grant by hand.
+     *
+     * @param connection the connection the DB was created on, pinned to the new schema
+     */
+    private void copySiblingSchemaGrants(Connection connection) {
+        String schema = null;
+        try {
+            schema = connection.getSchema();
+            if (schema == null || schema.trim().isEmpty()) {
+                return;
+            }
+            List<String> grants = dialect.siblingSchemaGrantStatements(connection, schema,
+                    BranchSchema.SCHEMA_PREFIX);
+            if (grants.isEmpty()) {
+                return;
+            }
+            try (Connection grantConnection = connections.get();
+                 Statement statement = grantConnection.createStatement()) {
+                for (String grant : grants) {
+                    log.debug("Copying a grant onto schema '{}': {}", schema, grant);
+                    statement.execute(grant);
+                }
+            }
+            log.info("Gave the new Tia schema '{}' the {} grant(s) the existing Tia schemas give other "
+                    + "roles.", schema, grants.size());
+        } catch (SQLException | TiaPersistenceException e) {
+            log.warn("Could not copy the existing Tia schemas' grants onto the new schema '{}' at {}. A "
+                    + "restricted DB user (for example one used by runs that don't update the mapping) "
+                    + "needs its access granted on it by hand.", schema, jdbcUrl, e);
+        }
     }
 
     /**

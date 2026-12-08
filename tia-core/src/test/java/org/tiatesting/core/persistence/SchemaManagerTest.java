@@ -4,10 +4,13 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.tiatesting.core.persistence.connection.H2ConnectionProvider;
 import org.tiatesting.core.persistence.dialect.H2Dialect;
+import org.tiatesting.core.persistence.dialect.SqlDialect;
 import org.tiatesting.core.persistence.h2.H2ConnectionSettings;
 
 import java.lang.reflect.Field;
+import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Modifier;
+import java.lang.reflect.Proxy;
 import java.nio.file.Path;
 import java.sql.Connection;
 import java.sql.DatabaseMetaData;
@@ -48,6 +51,38 @@ class SchemaManagerTest {
             assertTrue(schemaManager.checkTableExists(connection, TiaSchema.TABLE_TIA_SOURCE_CLASS_METHOD));
             assertTrue(schemaManager.checkTableExists(connection, TiaSchema.TABLE_TIA_DISTRIBUTED_RUN));
             assertTrue(schemaManager.checkTableExists(connection, TiaSchema.TABLE_TIA_TEST_RUN_HISTORY_TRIGGER));
+        } finally {
+            provider.close();
+        }
+    }
+
+    @Test
+    void ensureSchemaStillCreatesTheDbWhenCopyingGrantsFails(@TempDir Path dir) throws Exception {
+        // given a schema manager over an empty database whose dialect fails to read the existing
+        // schemas' grants
+        H2ConnectionProvider provider = new H2ConnectionProvider(H2ConnectionSettings.embedded(dir.toString()));
+        H2Dialect h2 = new H2Dialect();
+        SqlDialect failingGrants = (SqlDialect) Proxy.newProxyInstance(SqlDialect.class.getClassLoader(),
+                new Class<?>[]{SqlDialect.class}, (proxy, method, args) -> {
+                    if (method.getName().equals("siblingSchemaGrantStatements")) {
+                        throw new SQLException("permission denied for table pg_class");
+                    }
+                    try {
+                        return method.invoke(h2, args);
+                    } catch (InvocationTargetException e) {
+                        throw e.getCause();
+                    }
+                });
+        SchemaManager schemaManager = new SchemaManager(failingGrants, opening(provider, new AtomicInteger()),
+                provider.jdbcUrl(), true);
+
+        try (Connection connection = provider.get()) {
+            // when the schema is ensured for the first time
+            boolean existed = schemaManager.ensureSchema(connection);
+
+            // then the DB is still created: the failed copy is only logged
+            assertFalse(existed);
+            assertTrue(schemaManager.checkTableExists(connection, TiaSchema.TABLE_TIA_CORE));
         } finally {
             provider.close();
         }

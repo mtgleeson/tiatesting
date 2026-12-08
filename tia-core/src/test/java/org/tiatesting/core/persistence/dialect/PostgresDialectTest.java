@@ -86,4 +86,22 @@ class PostgresDialectTest {
         // then
         assertEquals("BYTEA", type);
     }
+
+    /**
+     * Verifies a copied grant names a role quoted, so a role with an unusual name can't break out
+     * of the statement, and keeps PUBLIC as the keyword rather than a role called "PUBLIC".
+     */
+    @Test
+    void grantSqlQuotesTheRoleButNotPublic() {
+        // given
+        String table = PostgresDialect.quote("tia_main") + "." + PostgresDialect.quote("tia_core");
+
+        // when
+        String toRole = PostgresDialect.grantSql("SELECT", table, "se\"reader");
+        String toPublic = PostgresDialect.grantSql("USAGE", "SCHEMA " + PostgresDialect.quote("tia_main"), "PUBLIC");
+
+        // then
+        assertEquals("GRANT SELECT ON \"tia_main\".\"tia_core\" TO \"se\"\"reader\"", toRole);
+        assertEquals("GRANT USAGE ON SCHEMA \"tia_main\" TO PUBLIC", toPublic);
+    }
 }
