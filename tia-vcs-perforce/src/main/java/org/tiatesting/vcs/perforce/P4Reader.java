@@ -75,6 +75,22 @@ public class P4Reader implements VCSReader {
         return p4DiffAnalyzer.getDiffFilesFromLine(p4Context, baseLine, baseCommit, sourceFilesDirs);
     }
 
+    /**
+     * {@inheritDoc}
+     *
+     * <p>Checks each source root at the commit ({@code p4 files -e -m1}) and, for a root that held
+     * no file there, finds its first change after it ({@code p4 changes -r -m1}).
+     *
+     * @param commit the changelist the diff would start from
+     * @param sourceDirs the source directories the diff is restricted to
+     * @return {@code commit}, or the latest first change of a root created after it, up to the
+     *         workspace head
+     */
+    @Override
+    public String resolveSourceCommit(final String commit, final List<String> sourceDirs) {
+        return p4DiffAnalyzer.resolveSourceCommit(p4Context, commit, sourceDirs);
+    }
+
     @Override
     public void loadContentForDiffs(final Collection<SourceFileDiffContext> diffs, final String baseChangeNum,
                                     final boolean checkLocalChanges) {

@@ -276,15 +276,16 @@ public class LibraryPublishStamper {
      * another source line - the previous release's own release branch, for example - the diff
      * compares the two locations' content, since the current location may not have existed at
      * the baseline. Otherwise, or when the VCS cannot pair the two locations, it is the ordinary
-     * diff from the baseline commit.
+     * diff from the baseline commit (see {@link #diffFromBaselineCommit}).
      *
      * @param vcsReader the VCS reader used to diff.
      * @param tracked the tracked library whose baseline drives the diff.
      * @param sourceDirs the directories to diff.
      * @param sourceLine the publishing line, or null when unknown.
      * @param baselinePublish the baseline build's ledger row, or null when unknown.
-     * @return the files changed since the baseline without content, and whether the diff ran from
-     *         the baseline build's known location (same line, or paired by location).
+     * @return the files changed since the baseline without content, whether the diff ran from
+     *         the baseline build's known location (same line, or paired by location), and the
+     *         commit their "before" content is read at.
      */
     private BaselineDiff diffSinceBaseline(VCSReader vcsReader, TrackedLibrary tracked,
                                            List<String> sourceDirs, String sourceLine,
@@ -298,16 +299,40 @@ public class LibraryPublishStamper {
                 log.info("Library '{}' baseline build (seq {}) was published from source line '{}'; diffed it "
                         + "against line '{}' by location.", tracked.getGroupArtifact(),
                         baselinePublish.getPublishSeq(), baselineLine, sourceLine);
-                return new BaselineDiff(diffs, true);
+                return new BaselineDiff(diffs, true, baseline);
             }
             log.info("Library '{}' baseline build (seq {}) was published from source line '{}', which cannot be "
                     + "paired with line '{}'; diffing from the baseline commit instead.", tracked.getGroupArtifact(),
                     baselinePublish.getPublishSeq(), baselineLine, sourceLine);
-            return new BaselineDiff(vcsReader.getDiffFiles(baseline, sourceDirs, Collections.emptyList(), false),
-                    false);
+            return diffFromBaselineCommit(vcsReader, tracked, sourceDirs, false);
         }
-        return new BaselineDiff(vcsReader.getDiffFiles(baseline, sourceDirs, Collections.emptyList(), false),
-                lineKnown);
+        return diffFromBaselineCommit(vcsReader, tracked, sourceDirs, lineKnown);
+    }
+
+    /**
+     * Run Diff 1 as the ordinary diff from the mapping baseline commit. The baseline can be a
+     * commit recorded just before the publishing source existed - a release published from the
+     * workspace head just before its release branch was created - and then a diff from it reads
+     * every file as added, so a later edit to a tracked method stamps nothing. The diff starts
+     * where the source begins instead ({@link VCSReader#resolveSourceCommit}); that is the
+     * baseline commit itself whenever the source held files there.
+     *
+     * @param vcsReader the VCS reader used to diff.
+     * @param tracked the tracked library whose baseline drives the diff.
+     * @param sourceDirs the directories to diff.
+     * @param fromKnownLocation whether the baseline build's location is known to be this one.
+     * @return the files changed since the baseline without content, and the commit the diff ran from.
+     */
+    private BaselineDiff diffFromBaselineCommit(VCSReader vcsReader, TrackedLibrary tracked,
+                                                List<String> sourceDirs, boolean fromKnownLocation) {
+        String baseline = tracked.getMappingBaselineCommit();
+        String from = baseline == null ? null : vcsReader.resolveSourceCommit(baseline, sourceDirs);
+        if (from != null && !from.equals(baseline)) {
+            log.info("Library '{}' source held no file at its mapping baseline {}; diffing from {}, where it begins.",
+                    tracked.getGroupArtifact(), baseline, from);
+        }
+        return new BaselineDiff(vcsReader.getDiffFiles(from, sourceDirs, Collections.emptyList(), false),
+                fromKnownLocation, from);
     }
 
     /**
@@ -367,26 +392,33 @@ public class LibraryPublishStamper {
             return new ImpactedMethods(Collections.<Integer>emptySet(), complete);
         }
 
-        vcsReader.loadContentForDiffs(trackedDiffs, baseline, false);
+        vcsReader.loadContentForDiffs(trackedDiffs, baselineDiff.contentBase, false);
         return new ImpactedMethods(
                 fileImpactAnalyzer.getMethodsForFilesChanged(trackedDiffs, methodsTrackedByFile, sourceDirs),
                 complete);
     }
 
-    /** Diff 1's changed files, and whether it ran from the baseline build's known source location. */
+    /**
+     * Diff 1's changed files, whether it ran from the baseline build's known source location, and
+     * the commit the files' "before" content is read at.
+     */
     private static final class BaselineDiff {
         private final Set<SourceFileDiffContext> diffs;
         private final boolean fromKnownLocation;
+        private final String contentBase;
 
         /**
          * Hold one Diff 1 result.
          *
          * @param diffs the files changed since the baseline, without content
          * @param fromKnownLocation whether the diff ran from the baseline build's known location
+         * @param contentBase the commit the "before" content is read at: the commit the diff ran
+         *                    from (a location diff pins its own sides on each file)
          */
-        private BaselineDiff(Set<SourceFileDiffContext> diffs, boolean fromKnownLocation) {
+        private BaselineDiff(Set<SourceFileDiffContext> diffs, boolean fromKnownLocation, String contentBase) {
             this.diffs = diffs;
             this.fromKnownLocation = fromKnownLocation;
+            this.contentBase = contentBase;
         }
     }
 

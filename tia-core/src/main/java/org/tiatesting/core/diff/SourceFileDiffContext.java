@@ -50,6 +50,22 @@ public class SourceFileDiffContext {
     String originalVcsFetchKey;
 
     /**
+     * The commit to fetch this file's "after" content at, when it is not the end of the range the
+     * caller loads content for. Set by a library publish diffed against another depot location
+     * whose tree held no file at the workspace head, so the comparison ran at the tree's first
+     * change after it. Null to use the caller's range end. Excluded from
+     * {@link #equals}/{@link #hashCode} as it is populated post-construction.
+     */
+    String vcsFetchCommit;
+
+    /**
+     * The commit to fetch this file's "before" content at, when it is not the base commit the
+     * caller loads content from - see {@link #vcsFetchCommit}. Null to use the caller's base
+     * commit. Excluded from {@link #equals}/{@link #hashCode} as it is populated post-construction.
+     */
+    String originalVcsFetchCommit;
+
+    /**
      * The local filesystem path to read this file's "new" content from in local-changes mode.
      * Only populated by the Perforce reader (whose depot-path fetch key can't be turned back
      * into a workspace path without a {@code p4 where} round-trip); the Git reader derives the
@@ -123,6 +139,44 @@ public class SourceFileDiffContext {
      */
     public void setOriginalVcsFetchKey(String originalVcsFetchKey) {
         this.originalVcsFetchKey = originalVcsFetchKey;
+    }
+
+    /**
+     * Name the commit this file's "after" content is fetched at.
+     *
+     * @return the pinned commit, or null to use the end of the caller's range
+     */
+    public String getVcsFetchCommit() {
+        return vcsFetchCommit;
+    }
+
+    /**
+     * Pin the commit this file's "after" content is fetched at, for a diff that compared a tree
+     * at another commit than the caller's range end.
+     *
+     * @param vcsFetchCommit the commit, or null to use the end of the caller's range
+     */
+    public void setVcsFetchCommit(String vcsFetchCommit) {
+        this.vcsFetchCommit = vcsFetchCommit;
+    }
+
+    /**
+     * Name the commit this file's "before" content is fetched at.
+     *
+     * @return the pinned commit, or null to use the caller's base commit
+     */
+    public String getOriginalVcsFetchCommit() {
+        return originalVcsFetchCommit;
+    }
+
+    /**
+     * Pin the commit this file's "before" content is fetched at, for a diff that compared a tree
+     * at another commit than the caller's base commit.
+     *
+     * @param originalVcsFetchCommit the commit, or null to use the caller's base commit
+     */
+    public void setOriginalVcsFetchCommit(String originalVcsFetchCommit) {
+        this.originalVcsFetchCommit = originalVcsFetchCommit;
     }
 
     public String getLocalContentPath() {

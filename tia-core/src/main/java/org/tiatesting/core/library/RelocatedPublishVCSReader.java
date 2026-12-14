@@ -206,6 +206,18 @@ final class RelocatedPublishVCSReader implements VCSReader {
     }
 
     /**
+     * Ask the wrapped reader where the source begins.
+     *
+     * @param commit the commit the diff would start from
+     * @param sourceDirs the source directories
+     * @return the wrapped reader's answer
+     */
+    @Override
+    public String resolveSourceCommit(final String commit, final List<String> sourceDirs) {
+        return delegate.resolveSourceCommit(commit, sourceDirs);
+    }
+
+    /**
      * Ask the wrapped reader to relocate a window.
      *
      * @param rangePaths the commit-range paths
