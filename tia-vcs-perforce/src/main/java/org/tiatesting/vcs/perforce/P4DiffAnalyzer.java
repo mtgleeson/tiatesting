@@ -482,7 +482,8 @@ public class P4DiffAnalyzer {
      * the client view - are kept unless they lie under one of the library's other trees (another
      * release branch, its development line), whose changes belong to those builds. Both are decided
      * by the range paths' own depot paths (one {@code p4 where}), so no assumption is made about how
-     * the client view lays the trees out. See the source-lines section of the library publish-time
+     * the client view lays the trees out. Each tree is compared at a changelist where it holds files
+     * (see {@link #compareTrees}). See the source-lines section of the library publish-time
      * stamping chapter in {@code WIKI.md}.
      *
      * @param p4Context the Perforce context for the publishing workspace
@@ -494,8 +495,8 @@ public class P4DiffAnalyzer {
      *                       are dropped
      * @return the range paths outside the current tree and the other trees, plus the differing files
      *         under the current tree (a file only in the base tree at the path it would have), or
-     *         null when the two trees cannot be compared (the call failed, or the base tree held no
-     *         file at the baseline changelist)
+     *         null when the two trees cannot be compared (a call failed, or a tree held no file at
+     *         its changelist and has no change after it)
      */
     Set<String> relocateChangedFilePaths(final P4Context p4Context, final Set<String> rangePaths,
                                          final String baseLocation, final String baseCl,
@@ -503,29 +504,17 @@ public class P4DiffAnalyzer {
         P4Connection p4Connection = p4Context.getP4Connection();
         boolean caseSensitive = p4Connection.getServer().isCaseSensitive();
         long started = System.currentTimeMillis();
-        List<IFileDiff> fileDiffs;
-        try {
-            fileDiffs = p4Connection.getServer().getFileDiffs(
-                    FileSpecBuilder.makeFileSpecList(baseLocation + "/...@" + baseCl).get(0),
-                    FileSpecBuilder.makeFileSpecList(currentLocation + "/...@" + p4Context.getHeadCL()).get(0),
-                    null, new GetFileDiffsOptions().setQuiet(true));
-        } catch (P4JavaException e) {
-            log.warn("p4 diff2 between {}@{} and {}@{} failed; using the changelist range: {}",
-                    baseLocation, baseCl, currentLocation, p4Context.getHeadCL(), e.getMessage());
+        TreeComparison comparison = compareTrees(p4Connection, baseLocation, baseCl, currentLocation,
+                p4Context.getHeadCL());
+        if (comparison == null) {
+            log.info("Cannot compare {} with {}; using the changelist range.", baseLocation, currentLocation);
             return null;
         }
 
         List<String> depotPaths = new ArrayList<>();
-        boolean baseSideSeen = false;
-        for (IFileDiff fileDiff : fileDiffs == null ? Collections.<IFileDiff>emptyList() : fileDiffs) {
+        for (IFileDiff fileDiff : comparison.fileDiffs) {
             IFileDiff.Status status = fileDiff.getStatus();
-            if (status == null) {
-                continue;
-            }
-            if (status != IFileDiff.Status.RIGHT_ONLY) {
-                baseSideSeen = true;
-            }
-            if (status == IFileDiff.Status.IDENTICAL) {
+            if (status == null || status == IFileDiff.Status.IDENTICAL) {
                 continue;
             }
             String depotPath = status == IFileDiff.Status.LEFT_ONLY
@@ -534,18 +523,6 @@ public class P4DiffAnalyzer {
             if (depotPath != null) {
                 depotPaths.add(depotPath);
             }
-        }
-        boolean baseHeldFiles;
-        try {
-            baseHeldFiles = baseSideSeen || depotPaths.isEmpty() || hasFilesAt(p4Connection, baseLocation, baseCl);
-        } catch (P4JavaException e) {
-            log.warn("Could not check whether {} held files at {}: {}", baseLocation, baseCl, e.getMessage());
-            baseHeldFiles = false;
-        }
-        if (!baseHeldFiles) {
-            log.info("{} held no file at {}; treating it as unrelated to {} and using the changelist range.",
-                    baseLocation, baseCl, currentLocation);
-            return null;
         }
 
         Set<String> differing;
@@ -573,7 +550,8 @@ public class P4DiffAnalyzer {
         }
         log.info("Compared {}@{} with {}@{} in {} ms: {} file(s) differ; {} changed file(s) outside the tree kept, "
                         + "{} in the library's other trees {} left out.",
-                baseLocation, baseCl, currentLocation, p4Context.getHeadCL(), System.currentTimeMillis() - started,
+                baseLocation, comparison.baseCl, currentLocation, comparison.currentCl,
+                System.currentTimeMillis() - started,
                 differing.size(), outside, otherTrees, otherLocations);
         return window;
     }
@@ -770,8 +748,10 @@ public class P4DiffAnalyzer {
      * Load the "before" and "after" content of workspace-relative paths under a relocated tree:
      * the "before" side from the same path below the baseline location at the baseline changelist,
      * by depot path (the baseline location need not be in the client view), and the "after" side
-     * from the current location at head. One {@code p4 where} plus one existence query and one
-     * batched {@code p4 print} per side.
+     * from the current location at head. Paths under the trees are read at the changelists the trees
+     * were compared at (see {@link #compareTrees}); other paths at the baseline and head changelists.
+     * One {@code p4 where} plus one existence query and one batched {@code p4 print} per side and
+     * changelist.
      *
      * @param p4Context the Perforce context for the publishing workspace
      * @param paths the workspace-relative paths to load, under the current location
@@ -792,16 +772,25 @@ public class P4DiffAnalyzer {
         boolean caseSensitive = p4Connection.getServer().isCaseSensitive();
         Map<String, String> depotPathByPath = resolveDepotPaths(p4Connection, paths,
                 buildWorkspaceRootPrefix(p4Connection));
+        String headCl = p4Context.getHeadCL();
+        String baseTreeCl = readableChangelist(p4Connection, baseLocation, baseCl);
+        String currentTreeCl = readableChangelist(p4Connection, currentLocation, headCl);
         Map<String, String> baseDepotPathByPath = new HashMap<>();
+        Map<String, List<String>> oldByRevision = new LinkedHashMap<>();
+        Map<String, List<String>> newByRevision = new LinkedHashMap<>();
         for (Map.Entry<String, String> entry : depotPathByPath.entrySet()) {
-            String relocated = relocate(entry.getValue(), currentLocation, baseLocation, caseSensitive);
-            baseDepotPathByPath.put(entry.getKey(), relocated != null ? relocated : entry.getValue());
+            String depotPath = entry.getValue();
+            String relocated = relocate(depotPath, currentLocation, baseLocation, caseSensitive);
+            String baseDepotPath = relocated != null ? relocated : depotPath;
+            baseDepotPathByPath.put(entry.getKey(), baseDepotPath);
+            oldByRevision.computeIfAbsent(atChangelist(relocated != null ? baseTreeCl : baseCl),
+                    r -> new ArrayList<>()).add(baseDepotPath);
+            newByRevision.computeIfAbsent(atChangelist(relocated != null ? currentTreeCl : headCl),
+                    r -> new ArrayList<>()).add(depotPath);
         }
 
-        Map<String, String> oldByDepotPath = printExistingDepotFiles(p4Connection, baseDepotPathByPath.values(),
-                atChangelist(baseCl));
-        Map<String, String> newByDepotPath = printExistingDepotFiles(p4Connection, depotPathByPath.values(),
-                atChangelist(p4Context.getHeadCL()));
+        Map<String, String> oldByDepotPath = printByRevision(p4Connection, oldByRevision);
+        Map<String, String> newByDepotPath = printByRevision(p4Connection, newByRevision);
         for (String path : paths) {
             String depotPath = depotPathByPath.get(path);
             String baseDepotPath = baseDepotPathByPath.get(path);
@@ -809,6 +798,44 @@ public class P4DiffAnalyzer {
                     depotPath != null ? newByDepotPath.get(depotPath) : null));
         }
         return contents;
+    }
+
+    /**
+     * Find the changelist to read a tree's content at: where it was compared, if a comparison or an
+     * earlier call settled that, otherwise as {@link #treeChangelist} finds it. A tree with no file
+     * at its changelist and no change after it, or a failed query, is read at its recorded
+     * changelist, where its files are absent (null content, as before).
+     *
+     * @param p4Connection the Perforce connection
+     * @param root the tree's depot root
+     * @param cl the changelist the tree is recorded at
+     * @return the changelist to read the tree at
+     */
+    private String readableChangelist(final P4Connection p4Connection, final String root, final String cl) {
+        try {
+            String treeCl = treeChangelist(p4Connection, root, cl);
+            return treeCl != null ? treeCl : cl;
+        } catch (P4JavaException e) {
+            log.warn("Could not find where {} holds files at or after {}; reading it at {}: {}", root, cl, cl,
+                    e.getMessage());
+            return cl;
+        }
+    }
+
+    /**
+     * Print depot paths grouped by revision, one existence query and one batched print per revision.
+     *
+     * @param p4Connection the Perforce connection
+     * @param depotPathsByRevision the depot paths to print, by revision specifier
+     * @return content keyed by depot path, for the paths that exist at their revision
+     */
+    private Map<String, String> printByRevision(final P4Connection p4Connection,
+                                                final Map<String, List<String>> depotPathsByRevision) {
+        Map<String, String> contentByDepotPath = new HashMap<>();
+        for (Map.Entry<String, List<String>> group : depotPathsByRevision.entrySet()) {
+            contentByDepotPath.putAll(printExistingDepotFiles(p4Connection, group.getValue(), group.getKey()));
+        }
+        return contentByDepotPath;
     }
 
     /**
