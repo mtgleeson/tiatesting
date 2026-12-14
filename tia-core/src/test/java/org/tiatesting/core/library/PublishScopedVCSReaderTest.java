@@ -128,6 +128,27 @@ class PublishScopedVCSReaderTest {
     }
 
     /**
+     * Where the source begins is asked of the VCS once per commit and set of directories.
+     */
+    @Test
+    void whereTheSourceBeginsIsResolvedOncePerCommit() {
+        // given
+        CountingVCSReader vcs = new CountingVCSReader();
+        PublishScopedVCSReader reader = new PublishScopedVCSReader(vcs);
+        List<String> dirs = Collections.singletonList("/ws/rel/src/main/java");
+
+        // when
+        for (int i = 0; i < 3; i++) {
+            assertEquals("c63", reader.resolveSourceCommit("c62", dirs));
+        }
+        String unchanged = reader.resolveSourceCommit("c50", dirs);
+
+        // then
+        assertEquals("c50", unchanged);
+        assertEquals(Arrays.asList("c62", "c50"), vcs.sourceCommitReads);
+    }
+
+    /**
      * The module location is resolved once per directory, even when unknown.
      */
     @Test
@@ -200,6 +221,7 @@ class PublishScopedVCSReaderTest {
         private final List<String> fromLineReads = new ArrayList<>();
         private String unpairableLine;
         private int moduleLocationReads;
+        private final List<String> sourceCommitReads = new ArrayList<>();
         private final List<String> relocationReads = new ArrayList<>();
         private int relocatedContentReads;
 
@@ -269,6 +291,12 @@ class PublishScopedVCSReaderTest {
         public String getModuleLocation(String moduleDir) {
             moduleLocationReads++;
             return null;
+        }
+
+        @Override
+        public String resolveSourceCommit(String commit, List<String> sourceDirs) {
+            sourceCommitReads.add(commit);
+            return "c62".equals(commit) ? "c63" : commit;
         }
 
         @Override

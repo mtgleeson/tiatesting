@@ -208,6 +208,56 @@ public class P4DiffAnalyzer {
     }
 
     /**
+     * Find the changelist to diff source directories from, when a changelist-range diff is asked
+     * to start at a changelist recorded by an earlier build. A release branch created just after
+     * the build published from it holds no file at that changelist, so a range diff from there
+     * reads every file as added (an add and a later edit in one range are reported as an add) and
+     * a hotfix to a tracked method stamps nothing. Each source root is checked with
+     * {@link #treeChangelist}: a root created after the changelist is diffed from its first change.
+     * A first change beyond the workspace head is not in this build, so the changelist is kept.
+     * See the "Two diffs" section of the library publish-time stamping chapter in {@code WIKI.md}.
+     *
+     * <p>Costs one {@code p4 where} and one {@code p4 files -e -m1} per root, plus one
+     * {@code p4 changes -r -m1} for a root with no file at the changelist. Publish-time only.
+     *
+     * @param p4Context the Perforce context for the publishing workspace
+     * @param commit the changelist the diff would start from
+     * @param sourceDirs the source directories the diff is restricted to
+     * @return {@code commit}, or the latest first change of a root created after it, up to the
+     *         workspace head; {@code commit} when a query fails
+     */
+    String resolveSourceCommit(final P4Context p4Context, final String commit, final List<String> sourceDirs) {
+        if (commit == null || sourceDirs == null || sourceDirs.isEmpty()) {
+            return commit;
+        }
+        P4Connection p4Connection = p4Context.getP4Connection();
+        boolean caseSensitive = p4Connection.getServer().isCaseSensitive();
+        try {
+            long head = Long.parseLong(p4Context.getHeadCL());
+            long resolved = Long.parseLong(commit);
+            for (String[] root : resolveSourceRoots(p4Connection, sourceDirs, caseSensitive)) {
+                String treeCl = treeChangelist(p4Connection, root[0], commit);
+                if (treeCl != null) {
+                    long cl = Long.parseLong(treeCl);
+                    if (cl <= head && cl > resolved) {
+                        resolved = cl;
+                    }
+                }
+            }
+            String resolvedCommit = String.valueOf(resolved);
+            if (!resolvedCommit.equals(commit)) {
+                log.info("The source roots {} held no file at {}; diffing them from {}, their first change after it.",
+                        sourceDirs, commit, resolvedCommit);
+            }
+            return resolvedCommit;
+        } catch (P4JavaException | NumberFormatException e) {
+            log.warn("Could not find where the source roots {} begin at or after {}; diffing from {}: {}",
+                    sourceDirs, commit, commit, e.getMessage());
+            return commit;
+        }
+    }
+
+    /**
      * Turn one {@code p4 diff2} result into a diff context keyed by its current-location depot
      * path. A file on the base side only is keyed by where it would sit under the current root.
      * Files that are not Java or Groovy source are skipped, as the changelist-range diff skips them.

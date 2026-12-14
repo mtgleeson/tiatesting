@@ -50,6 +50,22 @@ class RelocatedPublishVCSReaderTest {
     }
 
     /**
+     * Where the source begins is asked of the wrapped reader.
+     */
+    @Test
+    void whereTheSourceBeginsIsAskedOfTheWrappedReader() {
+        // given
+        StubReader stub = new StubReader();
+        VCSReader reader = new RelocatedPublishVCSReader(stub, RELOCATION, "c140", OTHER_TREES);
+
+        // when
+        String commit = reader.resolveSourceCommit("c140", Collections.singletonList("/ws/rel/src/main/java"));
+
+        // then
+        assertEquals("c140-resolved", commit);
+    }
+
+    /**
      * Another range, local changes, and trees the reader cannot compare are answered as usual.
      */
     @Test
@@ -120,6 +136,9 @@ class RelocatedPublishVCSReaderTest {
 
         @Override public String getBranchName() { return "main"; }
         @Override public String getHeadCommit() { return "c141"; }
+        @Override public String resolveSourceCommit(String commit, List<String> sourceDirs) {
+            return commit + "-resolved";
+        }
         @Override public boolean isHeadBehind(String commit) { return false; }
 
         @Override

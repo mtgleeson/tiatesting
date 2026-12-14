@@ -493,6 +493,24 @@ or a tree that held no file at its changelist and has no change after it - the p
 back to the diff from the baseline commit. A baseline with no build published at its commit (one
 taken from a consumer's sealed commit) has no recorded location, so it also uses the commit diff.
 
+**Diff 1 from a baseline that predates its own source.** A consumer that adopts a release takes the
+release's ledger commit as its mapping baseline. When that commit was recorded just before the
+release branch was created, a later publish on the **same** line - a hotfix on the release branch -
+diffs from a changelist where the branch held no file. Perforce reports a file added and then
+edited within one range as added, and only modified files are stamped, so the hotfix would stamp
+nothing. Before the commit diff runs, each source root is therefore checked at the baseline
+(`p4 files -e -m1`); a root that held no file there is diffed from its first change after it, the
+content the release was built from, and the "before" content is read at that change. A first change
+beyond the workspace head is not in the build, so the baseline is kept. Git commits hold the whole
+tree, so its diff always starts at the baseline. The ledger keeps recording the workspace head: it
+also starts the next publish's forced-selection window across the whole client view, and changes
+submitted outside the release branch between the head and the branch's creation belong in that
+window.
+
+That window is not adjusted the same way: a same-line publish measured from such a commit still
+sees the release branch's creation in its window, so its static rules can match every file the
+branch was created with. That selects more, never less.
+
 The recorded stamp is **the method ids from Diff 1, keeping only those whose file also appears in
 Diff 2**. Diff 2 is purely a filter over the precise list Diff 1 produced - it never contributes a
 method of its own, and the stored data is always method ids, never file names.

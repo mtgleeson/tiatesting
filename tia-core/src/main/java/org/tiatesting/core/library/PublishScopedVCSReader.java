@@ -43,6 +43,7 @@ final class PublishScopedVCSReader implements VCSReader {
     private final Map<List<Object>, Map<String, FileContentPair>> fileContents = new HashMap<>();
     private final Map<List<Object>, String> sourceLines = new HashMap<>();
     private final Map<String, String> moduleLocations = new HashMap<>();
+    private final Map<List<Object>, String> sourceCommits = new HashMap<>();
     private final Map<List<Object>, Set<String>> relocatedChangedPaths = new HashMap<>();
     private final Map<List<Object>, Map<String, FileContentPair>> relocatedContents = new HashMap<>();
 
@@ -251,6 +252,23 @@ final class PublishScopedVCSReader implements VCSReader {
             moduleLocations.put(moduleDir, delegate.getModuleLocation(moduleDir));
         }
         return moduleLocations.get(moduleDir);
+    }
+
+    /**
+     * Return the commit to diff the source directories from, asking the wrapped reader once per
+     * commit and directories: consumer schemas sharing a mapping baseline ask the same question.
+     *
+     * @param commit the commit the diff would start from
+     * @param sourceDirs the source directories the diff is restricted to
+     * @return the wrapped reader's answer
+     */
+    @Override
+    public String resolveSourceCommit(final String commit, final List<String> sourceDirs) {
+        List<Object> key = key("sourceCommit", commit, copy(sourceDirs));
+        if (!sourceCommits.containsKey(key)) {
+            sourceCommits.put(key, delegate.resolveSourceCommit(commit, sourceDirs));
+        }
+        return sourceCommits.get(key);
     }
 
     /**

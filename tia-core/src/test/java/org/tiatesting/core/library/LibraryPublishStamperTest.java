@@ -990,6 +990,34 @@ class LibraryPublishStamperTest {
     }
 
     /**
+     * A baseline build on the publishing line whose commit predates the line's source - a release
+     * published just before its release branch was created, then hotfixed on that branch - is
+     * diffed from where the source begins, and the "before" content is read there. Diffed from the
+     * baseline commit itself, every file would read as added and nothing would be stamped.
+     */
+    @Test
+    void sameLineBaselineThatPredatesItsSourceIsDiffedFromWhereTheSourceBegins() {
+        // given
+        TrackedLibrary lib = new TrackedLibrary(LIB, "/projects/lib", LIB_SRC_DIR);
+        lib.setMappingBaselineCommit("c62");
+        dataStore.persistTrackedLibrary(lib);
+        persistPublishOnLine("1.4.10", "c62", "lineR");
+        Map<String, Set<SourceFileDiffContext>> diffsByBase = new HashMap<>();
+        diffsByBase.put("c63", Collections.singleton(diffFor(LIB_FILE_KEY)));
+        StubVCSReader reader = new StubVCSReader("c66", Collections.<SourceFileDiffContext>emptySet(), diffsByBase)
+                .onLine("lineR")
+                .withSourceBeginningAt("c62", "c63");
+
+        // when
+        PublishStampResult result = stamper.stampPublish(dataStore, reader, LIB, "1.4.10", null,
+                StaticTestSelectionConfig.EMPTY, Collections.<String>emptyList(), "test", null);
+
+        // then
+        assertEquals(Collections.singleton(METHOD_LIB), result.getStampedMethodIds());
+        assertEquals(Collections.singletonList("c63"), reader.getContentBases());
+    }
+
+    /**
      * A baseline build on the publishing line is diffed from its commit, as before.
      */
     @Test
@@ -1183,6 +1211,8 @@ class LibraryPublishStamperTest {
         private Map<String, FileContentPair> fileContents = Collections.emptyMap();
         private String fileContentsBase;
         private final List<List<String>> requestedSourceDirs = new ArrayList<>();
+        private final Map<String, String> sourceCommitByCommit = new HashMap<>();
+        private final List<String> contentBases = new ArrayList<>();
         private String sourceLine;
         private final Map<String, Set<SourceFileDiffContext>> diffsByBaseLine = new HashMap<>();
         private final List<String> requestedBaseLines = new ArrayList<>();
@@ -1413,9 +1443,45 @@ class LibraryPublishStamperTest {
             return requestedSourceDirs;
         }
 
+        /**
+         * Make the source begin at a later commit than a diff asks to start from, as a Perforce
+         * release branch created just after the build published from it does.
+         *
+         * @param commit the commit a diff asks to start from
+         * @param sourceCommit the commit the source begins at
+         * @return this stub, for chaining
+         */
+        StubVCSReader withSourceBeginningAt(String commit, String sourceCommit) {
+            sourceCommitByCommit.put(commit, sourceCommit);
+            return this;
+        }
+
+        /**
+         * Return where the source begins for the commit, as configured; unconfigured commits are
+         * returned unchanged, as the interface default does.
+         *
+         * @param commit the commit a diff asks to start from
+         * @param sourceDirs unused
+         * @return the configured commit, or {@code commit}
+         */
+        @Override
+        public String resolveSourceCommit(String commit, List<String> sourceDirs) {
+            return sourceCommitByCommit.getOrDefault(commit, commit);
+        }
+
+        /**
+         * Return the base commit of each {@link #loadContentForDiffs} call, in call order.
+         *
+         * @return the requested content bases
+         */
+        List<String> getContentBases() {
+            return contentBases;
+        }
+
         @Override
         public void loadContentForDiffs(Collection<SourceFileDiffContext> diffsToLoad, String baseChangeNum,
                                         boolean checkLocalChanges) {
+            contentBases.add(baseChangeNum);
             String original = "l1\nl2\nl3\nl4\nl5-old\nl6\nl7\nl8\nl9\nl10\n";
             String changed = "l1\nl2\nl3\nl4\nl5-new\nl6\nl7\nl8\nl9\nl10\n";
             for (SourceFileDiffContext diff : diffsToLoad) {

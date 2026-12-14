@@ -460,6 +460,97 @@ class P4DiffAnalyzerCrossPathDiffTest {
     }
 
     /**
+     * Source that held files at the commit a diff starts from is diffed from that commit, with no
+     * further query.
+     *
+     * @throws Exception never; declared by the mocked p4java calls
+     */
+    @Test
+    void sourceHoldingFilesAtTheCommitIsDiffedFromIt() throws Exception {
+        // given
+        whereResolves(rootSpec(HEAD_ROOT, javaDir));
+        treesHoldFiles(true);
+
+        // when
+        String commit = analyzer.resolveSourceCommit(p4Context, "100", Collections.singletonList(javaDir.getPath()));
+
+        // then
+        assertEquals("100", commit);
+        verify(server, never()).execMapCmdList(eq("changes"), any(String[].class), isNull());
+    }
+
+    /**
+     * A release branch created after the commit a diff starts from (a same-line publish measured
+     * from a ledger commit taken just before the branch existed) is diffed from its first change,
+     * so a later edit reads as modified rather than every file reading as added.
+     *
+     * @throws Exception never; declared by the mocked p4java calls
+     */
+    @Test
+    void sourceCreatedAfterTheCommitIsDiffedFromItsFirstChange() throws Exception {
+        // given
+        whereResolves(rootSpec(HEAD_ROOT, javaDir));
+        treesHoldFiles(false);
+        firstChangesAfter(change(HEAD_ROOT, "104"));
+
+        // when
+        String commit = analyzer.resolveSourceCommit(p4Context, "100", Collections.singletonList(javaDir.getPath()));
+
+        // then
+        assertEquals("104", commit);
+    }
+
+    /**
+     * Source whose first change after the commit lies beyond the workspace head is not in this
+     * build, so the commit is kept.
+     *
+     * @throws Exception never; declared by the mocked p4java calls
+     */
+    @Test
+    void sourceCreatedAfterTheHeadKeepsTheCommit() throws Exception {
+        // given
+        whereResolves(rootSpec(HEAD_ROOT, javaDir));
+        treesHoldFiles(false);
+        firstChangesAfter(change(HEAD_ROOT, "127"));
+
+        // when
+        String commit = analyzer.resolveSourceCommit(p4Context, "100", Collections.singletonList(javaDir.getPath()));
+
+        // then
+        assertEquals("100", commit);
+    }
+
+    /**
+     * Source with no file at the commit and no change after it, or a failed query, keeps the commit:
+     * the diff runs as it did before.
+     *
+     * @throws Exception never; declared by the mocked p4java calls
+     */
+    @Test
+    void sourceThatCannotBeResolvedKeepsTheCommit() throws Exception {
+        // given
+        whereResolves(rootSpec(HEAD_ROOT, javaDir));
+        treesHoldFiles(false);
+        firstChangesAfter(Collections.<String, String>emptyMap());
+        P4DiffAnalyzer failingAnalyzer = new P4DiffAnalyzer();
+        IOptionsServer failingServer = mock(IOptionsServer.class);
+        P4Connection failingConnection = mock(P4Connection.class);
+        when(failingConnection.getServer()).thenReturn(failingServer);
+        when(failingConnection.getClient()).thenReturn(client);
+        when(failingServer.getDepotFiles(any(), any(GetDepotFilesOptions.class)))
+                .thenThrow(new RequestException("connection reset"));
+
+        // when
+        String noTree = analyzer.resolveSourceCommit(p4Context, "100", Collections.singletonList(javaDir.getPath()));
+        String failed = failingAnalyzer.resolveSourceCommit(new P4Context(failingConnection, "rel-1.4.1", "121"),
+                "100", Collections.singletonList(javaDir.getPath()));
+
+        // then
+        assertEquals("100", noTree);
+        assertEquals("100", failed);
+    }
+
+    /**
      * Stub {@code p4 where} to resolve the queried source directories to the given specs.
      *
      * @param specs the specs where returns

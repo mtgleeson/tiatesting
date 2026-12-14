@@ -212,6 +212,26 @@ public interface VCSReader {
     }
 
     /**
+     * Find the commit to diff the given source directories from, when a diff is asked to start at a
+     * commit recorded by an earlier build. A Perforce release branch can be created just after the
+     * build published from it, so the branch holds no file at the recorded changelist, and a
+     * changelist-range diff from there reads every file as added - a later hotfix to a tracked
+     * method then stamps nothing. Such source is diffed from where it begins instead. Called once
+     * per library publish, never on the select-tests path. See the "Two diffs" section of the
+     * library publish-time stamping chapter in {@code WIKI.md}.
+     *
+     * <p>The default returns the commit unchanged: on a VCS whose commits hold the whole tree (Git)
+     * there is nothing to resolve.
+     *
+     * @param commit the commit the diff would start from
+     * @param sourceDirs the source directories the diff is restricted to
+     * @return {@code commit}, or a later commit where the source first holds files
+     */
+    default String resolveSourceCommit(String commit, List<String> sourceDirs) {
+        return commit;
+    }
+
+    /**
      * Rebuild a release's first forced-selection window for a relocated tree (a release branch
      * created after the baseline build). The commit-range listing from the baseline includes every
      * file the release was created with; for files under the current tree it is replaced by those
