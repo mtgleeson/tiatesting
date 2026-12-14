@@ -48,6 +48,19 @@ public class P4DiffAnalyzer {
     static final String HAVE_REVISION = "#have";
 
     /**
+     * Marks, in {@link #treeChangelists}, a tree that held no file at a changelist and has no
+     * change after it.
+     */
+    private static final String NO_TREE = "";
+
+    /**
+     * The changelist each tree is compared at, keyed by {@code root@changelist}, for the life of
+     * this analyzer (one build). A comparison that lists a file on a side records that side as held
+     * at its changelist; {@link #treeChangelist} asks the server once for any other.
+     */
+    private final Map<String, String> treeChangelists = new HashMap<>();
+
+    /**
      * Build the list of files that have changes either since the previously stored submit, or from local changes.
      * Return the list of SourceFileDiffContext.
      *
@@ -128,11 +141,14 @@ public class P4DiffAnalyzer {
      * server call per source root. Used for a library publish whose mapping baseline build was
      * published from another source line, such as the previous release's own release branch: that
      * location's history holds no record of the current location's files, so the changelist-range
-     * diff would see every file as added. Files are paired by their path below each root. See the
+     * diff would see every file as added. Files are paired by their path below each root. Each
+     * tree is compared at a changelist where it holds files: a tree created after its recorded
+     * changelist is compared at its first change after it (see {@link #compareTrees}). See the
      * "Two diffs" section of the library publish-time stamping chapter in {@code WIKI.md}.
      *
      * <p>A modified file's context reads its "before" content from the base location
-     * ({@code originalVcsFetchKey}) and its "after" content from the current one. Old and new paths
+     * ({@code originalVcsFetchKey}) and its "after" content from the current one, each at the
+     * changelist its tree was compared at. Old and new paths
      * are the file's local path under the current root, so they line up with the package-relative
      * mapping keys whichever side the file exists on.
      *
@@ -142,8 +158,8 @@ public class P4DiffAnalyzer {
      * @param baseCl the changelist the baseline build was published at
      * @param sourceDirs the publishing module's source directories
      * @return the differing source files without content, or null when the base roots cannot be
-     *         paired with the current ones (different counts, an unreadable base location, or
-     *         base roots that held no file at the baseline changelist)
+     *         paired with the current ones (different counts, a failed comparison, or a tree that
+     *         held no file at its changelist and has no change after it)
      */
     Set<SourceFileDiffContext> getDiffFilesFromLine(final P4Context p4Context, final String baseLine,
                                                     final String baseCl, final List<String> sourceDirs) {
@@ -162,48 +178,32 @@ public class P4DiffAnalyzer {
         }
 
         long started = System.currentTimeMillis();
+        String headCl = p4Context.getHeadCL();
         Map<String, SourceFileDiffContext> diffsByDepotPath = new HashMap<>();
-        boolean baseSideSeen = false;
-        List<String> trimmedBaseRoots = new ArrayList<>(baseRoots.size());
+        List<String> compared = new ArrayList<>(baseRoots.size());
         for (int i = 0; i < baseRoots.size(); i++) {
             String baseRoot = baseRoots.get(i).trim();
-            trimmedBaseRoots.add(baseRoot);
             String currentRoot = currentRoots.get(i)[0];
             String localRoot = currentRoots.get(i)[1];
-            List<IFileDiff> fileDiffs;
-            try {
-                fileDiffs = p4Connection.getServer().getFileDiffs(
-                        FileSpecBuilder.makeFileSpecList(baseRoot + "/...@" + baseCl).get(0),
-                        FileSpecBuilder.makeFileSpecList(currentRoot + "/...@" + p4Context.getHeadCL()).get(0),
-                        null, new GetFileDiffsOptions().setQuiet(true));
-            } catch (P4JavaException e) {
-                log.warn("p4 diff2 between {}@{} and {}@{} failed; falling back to the changelist-range diff: {}",
-                        baseRoot, baseCl, currentRoot, p4Context.getHeadCL(), e.getMessage());
+            TreeComparison comparison = compareTrees(p4Connection, baseRoot, baseCl, currentRoot, headCl);
+            if (comparison == null) {
+                log.info("Cannot compare the baseline source line '{}' at {} with the current source roots at {}; "
+                        + "falling back to the changelist-range diff.", baseLine, baseCl, headCl);
                 return null;
             }
-            if (fileDiffs == null) {
-                continue;
-            }
-            for (IFileDiff fileDiff : fileDiffs) {
+            compared.add(baseRoot + "@" + comparison.baseCl + " with " + currentRoot + "@" + comparison.currentCl);
+            for (IFileDiff fileDiff : comparison.fileDiffs) {
                 IFileDiff.Status status = fileDiff.getStatus();
                 if (status == null || status == IFileDiff.Status.IDENTICAL) {
                     continue;
                 }
-                if (status != IFileDiff.Status.RIGHT_ONLY) {
-                    baseSideSeen = true;
-                }
-                addCrossLocationDiff(fileDiff, baseRoot, currentRoot, localRoot, caseSensitive, diffsByDepotPath);
+                addCrossLocationDiff(fileDiff, baseRoot, currentRoot, localRoot, caseSensitive, comparison,
+                        diffsByDepotPath);
             }
         }
-
-        if (!diffsByDepotPath.isEmpty() && !baseSideSeen && !anyHasFilesAt(p4Connection, trimmedBaseRoots, baseCl)) {
-            log.info("The baseline source line '{}' held no file at {}; treating the locations as unrelated and "
-                    + "falling back to the changelist-range diff.", baseLine, baseCl);
-            return null;
-        }
-        log.info("Compared the baseline source line '{}' at {} with the current source roots at {} in {} ms: "
-                + "{} source file(s) differ.", baseLine, baseCl, p4Context.getHeadCL(),
-                System.currentTimeMillis() - started, diffsByDepotPath.size());
+        log.info("Compared the baseline source line '{}' with the current source roots in {} ms ({}): "
+                + "{} source file(s) differ.", baseLine, System.currentTimeMillis() - started,
+                String.join("; ", compared), diffsByDepotPath.size());
         return new HashSet<>(diffsByDepotPath.values());
     }
 
@@ -217,10 +217,13 @@ public class P4DiffAnalyzer {
      * @param currentRoot the current location's depot root
      * @param localRoot the current root's local workspace directory
      * @param caseSensitive whether the server treats paths differing only in case as different files
+     * @param comparison the comparison the result came from; its changelists are where each side's
+     *                   content is read
      * @param diffsByDepotPath the contexts built so far, keyed by current-location depot path
      */
     private void addCrossLocationDiff(final IFileDiff fileDiff, final String baseRoot, final String currentRoot,
                                       final String localRoot, final boolean caseSensitive,
+                                      final TreeComparison comparison,
                                       final Map<String, SourceFileDiffContext> diffsByDepotPath) {
         IFileDiff.Status status = fileDiff.getStatus();
         String baseFile = fileDiff.getDepotFile1();
@@ -245,6 +248,8 @@ public class P4DiffAnalyzer {
             diff.setVcsFetchKey(currentFile);
         }
         diff.setOriginalVcsFetchKey(baseFile);
+        diff.setOriginalVcsFetchCommit(comparison.baseCl);
+        diff.setVcsFetchCommit(comparison.currentCl);
         diffsByDepotPath.put(currentFile, diff);
     }
 
@@ -326,6 +331,10 @@ public class P4DiffAnalyzer {
      * "before" is read at the workspace's {@link #HAVE_REVISION have revision} and the "after" is
      * the working-copy content from {@link SourceFileDiffContext#getLocalContentPath()}.
      *
+     * <p>A diff with a pinned {@link SourceFileDiffContext#getOriginalVcsFetchCommit() original} or
+     * {@link SourceFileDiffContext#getVcsFetchCommit() new} commit has that side read there instead.
+     * With no pins each side is still one {@code p4 files} and one batched {@code p4 print}.
+     *
      * @param p4Context the Perforce context (connection + head CL)
      * @param diffs the diff contexts to populate; may be empty
      * @param baseCl the stored changelist the mapping is valid for (the submitted-range "before")
@@ -337,24 +346,52 @@ public class P4DiffAnalyzer {
             return;
         }
 
-        // Rebuild the depot-path-keyed maps the content readers expect from the contexts' fetch
-        // keys. The "before" side is keyed by the original-side key, which differs from the
-        // fetch key only for a diff between two source locations (getDiffFilesFromLine).
-        Map<String, SourceFileDiffContext> originalsByDepotPath = new HashMap<>();
-        Map<String, SourceFileDiffContext> diffsByDepotPath = new HashMap<>();
-        for (SourceFileDiffContext diff : diffs) {
-            originalsByDepotPath.put(diff.getOriginalVcsFetchKey(), diff);
-            diffsByDepotPath.put(diff.getVcsFetchKey(), diff);
-        }
-
         P4Connection p4Connection = p4Context.getP4Connection();
         if (checkLocalChanges) {
+            // The "before" side is keyed by the original-side key, which differs from the fetch key
+            // only for a diff between two source locations (getDiffFilesFromLine).
+            Map<String, SourceFileDiffContext> originalsByDepotPath = new HashMap<>();
+            for (SourceFileDiffContext diff : diffs) {
+                originalsByDepotPath.put(diff.getOriginalVcsFetchKey(), diff);
+            }
             readFileContentForVersion(p4Connection, HAVE_REVISION, true, originalsByDepotPath);
             loadLocalContentFromDisk(diffs, false);
-        } else {
-            readFileContentForVersion(p4Connection, atChangelist(baseCl), true, originalsByDepotPath);
-            readFileContentForVersion(p4Connection, atChangelist(p4Context.getHeadCL()), false, diffsByDepotPath);
+            return;
         }
+        for (Map.Entry<String, Map<String, SourceFileDiffContext>> group
+                : groupBySide(diffs, true, atChangelist(baseCl)).entrySet()) {
+            readFileContentForVersion(p4Connection, group.getKey(), true, group.getValue());
+        }
+        for (Map.Entry<String, Map<String, SourceFileDiffContext>> group
+                : groupBySide(diffs, false, atChangelist(p4Context.getHeadCL())).entrySet()) {
+            readFileContentForVersion(p4Connection, group.getKey(), false, group.getValue());
+        }
+    }
+
+    /**
+     * Group diffs by the revision one side of their content is read at, keyed within each group
+     * by that side's fetch key: the diff's pinned commit for the side, or the caller's default.
+     * Diffs with no content on the side (an add's "before", a delete's "after") are left out, so no
+     * group is empty.
+     *
+     * @param diffs the diffs to load
+     * @param forOriginal true for the "before" side, false for the "after" side
+     * @param defaultRevision the revision specifier for diffs with no pinned commit on the side
+     * @return the diffs by revision specifier, then by depot path
+     */
+    private static Map<String, Map<String, SourceFileDiffContext>> groupBySide(
+            final Collection<SourceFileDiffContext> diffs, final boolean forOriginal, final String defaultRevision) {
+        Map<String, Map<String, SourceFileDiffContext>> groups = new LinkedHashMap<>();
+        for (SourceFileDiffContext diff : diffs) {
+            if (diff.getChangeType() == (forOriginal ? ChangeType.ADD : ChangeType.DELETE)) {
+                continue;
+            }
+            String commit = forOriginal ? diff.getOriginalVcsFetchCommit() : diff.getVcsFetchCommit();
+            String revision = commit != null ? atChangelist(commit) : defaultRevision;
+            String key = forOriginal ? diff.getOriginalVcsFetchKey() : diff.getVcsFetchKey();
+            groups.computeIfAbsent(revision, r -> new HashMap<>()).put(key, diff);
+        }
+        return groups;
     }
 
     /**
@@ -498,8 +535,14 @@ public class P4DiffAnalyzer {
                 depotPaths.add(depotPath);
             }
         }
-        if (!depotPaths.isEmpty() && !baseSideSeen
-                && !anyHasFilesAt(p4Connection, Collections.singletonList(baseLocation), baseCl)) {
+        boolean baseHeldFiles;
+        try {
+            baseHeldFiles = baseSideSeen || depotPaths.isEmpty() || hasFilesAt(p4Connection, baseLocation, baseCl);
+        } catch (P4JavaException e) {
+            log.warn("Could not check whether {} held files at {}: {}", baseLocation, baseCl, e.getMessage());
+            baseHeldFiles = false;
+        }
+        if (!baseHeldFiles) {
             log.info("{} held no file at {}; treating it as unrelated to {} and using the changelist range.",
                     baseLocation, baseCl, currentLocation);
             return null;
@@ -536,37 +579,174 @@ public class P4DiffAnalyzer {
     }
 
     /**
-     * Whether any of the given depot roots held a file at a changelist, with one
-     * {@code p4 files -e -m1} per root until one answers. {@code p4 diff2 -q} lists only files that
-     * differ, so when every listed file is new on the current side this tells a related base tree
-     * (the release only added files) from a base tree that did not exist, whose comparison is
-     * meaningless. Called only in that case.
+     * Compare two trees by content with {@code p4 diff2 -q}, each at a changelist where it holds
+     * files. Each tree is first compared at its recorded changelist. When the result lists no
+     * file on a side, that tree is checked. A tree that held no file at its changelist, such as a
+     * release branch created after the build published from it, is compared again at its first
+     * change after that changelist, the content it was created with. Without this, comparing two
+     * trees at changelists before either existed returns nothing, and the empty result reads as
+     * "nothing changed". See the "Two diffs" section of the library publish-time stamping chapter
+     * in {@code WIKI.md}.
+     *
+     * <p>Costs one {@code p4 diff2}. Only for a side the result lists no file on, it adds one
+     * {@code p4 files -e -m1}, and when that finds nothing, one {@code p4 changes -r -m1} and a
+     * second {@code p4 diff2}.
      *
      * @param p4Connection the Perforce connection
-     * @param roots the depot roots to check
-     * @param cl the changelist to check them at
-     * @return true when a root held an undeleted file at {@code cl}; false when none did or the
-     *         query failed, which keeps the caller on its fallback
+     * @param baseRoot the baseline build's tree root (depot path, no wildcard)
+     * @param baseCl the changelist the baseline build was published at
+     * @param currentRoot the publishing build's tree root (depot path, no wildcard)
+     * @param currentCl the workspace head changelist
+     * @return the comparison and the changelists it ran at, or null when a tree held no file at
+     *         its changelist and has no change after it, or a Perforce call failed
      */
-    private static boolean anyHasFilesAt(final P4Connection p4Connection, final List<String> roots, final String cl) {
-        for (String root : roots) {
-            try {
-                List<IFileSpec> specs = p4Connection.getServer().getDepotFiles(
-                        FileSpecBuilder.makeFileSpecList(root + "/...@" + cl), new GetDepotFilesOptions("-e", "-m1"));
-                if (specs == null) {
+    private TreeComparison compareTrees(final P4Connection p4Connection, final String baseRoot, final String baseCl,
+                                        final String currentRoot, final String currentCl) {
+        try {
+            List<IFileDiff> fileDiffs = diffTrees(p4Connection, baseRoot, baseCl, currentRoot, currentCl);
+            boolean baseSeen = false;
+            boolean currentSeen = false;
+            for (IFileDiff fileDiff : fileDiffs) {
+                IFileDiff.Status status = fileDiff.getStatus();
+                if (status == null) {
                     continue;
                 }
-                for (IFileSpec spec : specs) {
-                    if (spec != null && spec.getOpStatus() == FileSpecOpStatus.VALID && spec.getDepotPathString() != null) {
-                        return true;
-                    }
+                baseSeen |= status != IFileDiff.Status.RIGHT_ONLY;
+                currentSeen |= status != IFileDiff.Status.LEFT_ONLY;
+            }
+            if (baseSeen) {
+                treeChangelists.put(treeKey(baseRoot, baseCl), baseCl);
+            }
+            if (currentSeen) {
+                treeChangelists.put(treeKey(currentRoot, currentCl), currentCl);
+            }
+            String basePin = treeChangelist(p4Connection, baseRoot, baseCl);
+            String currentPin = basePin == null ? null : treeChangelist(p4Connection, currentRoot, currentCl);
+            if (basePin == null || currentPin == null) {
+                log.info("{} held no file at {} and has no change after it; it cannot be compared with {}.",
+                        basePin == null ? baseRoot : currentRoot, basePin == null ? baseCl : currentCl,
+                        basePin == null ? currentRoot : baseRoot);
+                return null;
+            }
+            if (basePin.equals(baseCl) && currentPin.equals(currentCl)) {
+                return new TreeComparison(fileDiffs, baseCl, currentCl);
+            }
+            log.info("Comparing {}@{} with {}@{} instead of at {} and {}: a tree that held no file at its recorded "
+                    + "changelist is compared at its first change after it.",
+                    baseRoot, basePin, currentRoot, currentPin, baseCl, currentCl);
+            return new TreeComparison(diffTrees(p4Connection, baseRoot, basePin, currentRoot, currentPin),
+                    basePin, currentPin);
+        } catch (P4JavaException e) {
+            log.warn("Comparing {}@{} with {}@{} failed: {}", baseRoot, baseCl, currentRoot, currentCl,
+                    e.getMessage());
+            return null;
+        }
+    }
+
+    /**
+     * Run one quiet {@code p4 diff2} between two trees at two changelists.
+     *
+     * @param p4Connection the Perforce connection
+     * @param baseRoot the base tree's depot root
+     * @param baseCl the changelist to read the base tree at
+     * @param currentRoot the current tree's depot root
+     * @param currentCl the changelist to read the current tree at
+     * @return the differing files, empty when none (never null)
+     * @throws P4JavaException when the server call fails
+     */
+    private static List<IFileDiff> diffTrees(final P4Connection p4Connection, final String baseRoot,
+                                             final String baseCl, final String currentRoot, final String currentCl)
+            throws P4JavaException {
+        List<IFileDiff> fileDiffs = p4Connection.getServer().getFileDiffs(
+                FileSpecBuilder.makeFileSpecList(baseRoot + "/...@" + baseCl).get(0),
+                FileSpecBuilder.makeFileSpecList(currentRoot + "/...@" + currentCl).get(0),
+                null, new GetFileDiffsOptions().setQuiet(true));
+        return fileDiffs != null ? fileDiffs : Collections.<IFileDiff>emptyList();
+    }
+
+    /**
+     * Find the changelist to read a tree at. That is the given changelist when the tree held a
+     * file there, otherwise the tree's first change after it. Memoized per tree and changelist,
+     * so a window comparison and the content loaded for it ask the server once.
+     *
+     * @param p4Connection the Perforce connection
+     * @param root the tree's depot root
+     * @param cl the changelist the tree is recorded at
+     * @return the changelist to read the tree at, or null when it held no file at {@code cl} and
+     *         has no change after it
+     * @throws P4JavaException when a server call fails (nothing is memoized then)
+     */
+    private String treeChangelist(final P4Connection p4Connection, final String root, final String cl)
+            throws P4JavaException {
+        String key = treeKey(root, cl);
+        String known = treeChangelists.get(key);
+        if (known == null) {
+            known = hasFilesAt(p4Connection, root, cl) ? cl : firstChangeAfter(p4Connection, root, cl);
+            treeChangelists.put(key, known != null ? known : NO_TREE);
+        }
+        return NO_TREE.equals(known) ? null : known;
+    }
+
+    /**
+     * Build the {@link #treeChangelists} key for a tree at a changelist.
+     *
+     * @param root the tree's depot root
+     * @param cl the changelist
+     * @return the key
+     */
+    private static String treeKey(final String root, final String cl) {
+        return root + "@" + cl;
+    }
+
+    /**
+     * Whether a depot tree held an undeleted file at a changelist, with one {@code p4 files -e -m1}.
+     * The server answers a tree with no file there with an error spec.
+     *
+     * @param p4Connection the Perforce connection
+     * @param root the tree's depot root
+     * @param cl the changelist to check it at
+     * @return true when the tree held a file at {@code cl}
+     * @throws P4JavaException when the server call fails
+     */
+    private static boolean hasFilesAt(final P4Connection p4Connection, final String root, final String cl)
+            throws P4JavaException {
+        List<IFileSpec> specs = p4Connection.getServer().getDepotFiles(
+                FileSpecBuilder.makeFileSpecList(root + "/...@" + cl), new GetDepotFilesOptions("-e", "-m1"));
+        if (specs != null) {
+            for (IFileSpec spec : specs) {
+                if (spec != null && spec.getOpStatus() == FileSpecOpStatus.VALID && spec.getDepotPathString() != null) {
+                    return true;
                 }
-            } catch (P4JavaException e) {
-                log.warn("Could not check whether {} held files at {}: {}", root, cl, e.getMessage());
-                return false;
             }
         }
         return false;
+    }
+
+    /**
+     * Find a tree's first submitted change after a changelist, with one
+     * {@code p4 changes -s submitted -r -m1 <root>/...@>CL,#head}. {@code -m1} applies after
+     * {@code -r}, so this is the oldest change in the range. The command is sent with explicit
+     * argv so the range reaches the server verbatim.
+     *
+     * @param p4Connection the Perforce connection
+     * @param root the tree's depot root
+     * @param cl the changelist to look after
+     * @return the change number, or null when the tree has no change after {@code cl}
+     * @throws P4JavaException when the server call fails
+     */
+    private static String firstChangeAfter(final P4Connection p4Connection, final String root, final String cl)
+            throws P4JavaException {
+        List<Map<String, Object>> rows = p4Connection.getServer().execMapCmdList("changes",
+                new String[]{"-s", "submitted", "-r", "-m1", root + "/...@>" + cl + ",#head"}, null);
+        if (rows != null) {
+            for (Map<String, Object> row : rows) {
+                Object change = row.get("change");
+                if (change != null) {
+                    return change.toString();
+                }
+            }
+        }
+        return null;
     }
 
     /**
@@ -2102,6 +2282,28 @@ public class P4DiffAnalyzer {
         }
 
         return null;
+    }
+
+    /**
+     * One {@code p4 diff2 -q} comparison of two trees, with the changelists it actually ran at.
+     */
+    static final class TreeComparison {
+        private final List<IFileDiff> fileDiffs;
+        private final String baseCl;
+        private final String currentCl;
+
+        /**
+         * Hold one comparison.
+         *
+         * @param fileDiffs the differing files, never null
+         * @param baseCl the changelist the base tree was compared at
+         * @param currentCl the changelist the current tree was compared at
+         */
+        TreeComparison(final List<IFileDiff> fileDiffs, final String baseCl, final String currentCl) {
+            this.fileDiffs = fileDiffs;
+            this.baseCl = baseCl;
+            this.currentCl = currentCl;
+        }
     }
 
     /**
