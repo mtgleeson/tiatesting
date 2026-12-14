@@ -473,12 +473,23 @@ usual case for a library released from one branch per version (`releases/1.4.0`,
   changelist-range diff cannot be used here: a release branch created after the baseline has no
   history at the baseline changelist, so every file would read as added and nothing would be
   stamped.
+
+  Each tree is compared at a changelist where it holds files. A release job can publish from
+  the workspace head just before it creates the release branch, so the ledger's commit for a
+  release can predate its own tree. Compared there, both trees are empty and nothing would
+  differ. When a comparison lists no file on a side, that tree is checked (`p4 files -e -m1`).
+  A tree that held no file at its changelist is compared at its **first** change after it
+  (`p4 changes -s submitted -r -m1 <root>/...@>CL,#head`), the content it was created with, and
+  each side's content is read at the changelist it was compared at. The first change is used,
+  not the latest, because later submits to a release branch (hotfixes) were never in the build
+  that was published. The log names the changelists actually compared. The extra calls happen
+  only at publish time, and only for a side the first comparison listed no file on.
 - **Git:** nothing changes. A Git diff compares one commit's tree with another's wherever the
   branches are, so the diff from the baseline commit is already right.
 
 The comparison runs only at publish time, never on the consumer's selection path. When the two
 locations cannot be paired - a different number of source roots, an unreadable baseline location,
-or a baseline location that held no file at the baseline commit - the publish logs it and falls
+or a tree that held no file at its changelist and has no change after it - the publish logs it and falls
 back to the diff from the baseline commit. A baseline with no build published at its commit (one
 taken from a consumer's sealed commit) has no recorded location, so it also uses the commit diff.
 
@@ -569,7 +580,8 @@ The rules then see:
 
 - under the release tree, only the files that differ by content from the baseline tree (one
   `p4 diff2 -q`, all file types), including a file removed since the baseline at the path it would
-  have;
+  have. Both trees are compared where they hold files, as for Diff 1 (see "Two diffs"), and each
+  side's content is read at the changelist it was compared at;
 - outside it, the changelist range as before, so other changes in the client view still reach the
   rules - except changes under the library's **other trees**: the tree of every other ledger row
   with a module root, derived against the release the same way (another release branch, the
@@ -581,8 +593,8 @@ The rules then see:
 - for each changed POM, its "before" side read from the same path below the baseline tree (by
   depot path, so the old release need not be in the client view). A version-only bump is inert.
 
-Anything unknown - a baseline row written before `module_root` existed, a baseline tree that held no
-file at the baseline changelist, a failed `p4 diff2` - falls back to the changelist range: more is
+Anything unknown - a baseline row written before `module_root` existed, a tree that held no file at
+its changelist and has no change after it, a failed `p4 diff2` - falls back to the changelist range: more is
 selected, never less. A later publish on the same release line measures from its own previous
 publish, in the same tree, so it is unaffected. Git needs none of this: its window is a commit diff, which spans branches.
 
